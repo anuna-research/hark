@@ -12,8 +12,8 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use crate::mldsa::SigningKey;
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 
 use crate::chat_frame::{FrameSigner, SIG_LEN};
 
@@ -30,6 +30,13 @@ impl ChatIdentity {
     /// read failure: any error other than `NotFound` propagates unchanged, and a
     /// wrong-sized file is a hard error rather than a silent overwrite.
     pub fn load_or_create(path: &Path) -> std::io::Result<Self> {
+        match Self::load(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::create(path),
+            result => result,
+        }
+    }
+
+    fn load(path: &Path) -> std::io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => {
                 let seed = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
@@ -43,7 +50,6 @@ impl ChatIdentity {
                 })?;
                 Ok(Self::from_seed(seed))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::create(path),
             // EACCES, EIO, a directory in the way, etc. — surface it. Treating
             // these as "missing" would rotate the agent's identity on a blip.
             Err(error) => Err(error),
@@ -51,24 +57,22 @@ impl ChatIdentity {
     }
 
     /// Generate a fresh seed and persist it atomically with `0600` on Unix.
-    /// `create_new` fails (rather than truncating) if the file appeared between
-    /// the read and now, so a concurrent creator can't have its key clobbered.
+    /// Concurrent creators read the winner only after the full seed is visible.
     fn create(path: &Path) -> std::io::Result<Self> {
         let seed: [u8; 32] = rand::random();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path)?;
+        let dir = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(&seed)?;
-        file.sync_all()?;
-        Ok(Self::from_seed(seed))
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(path) {
+            Ok(_) => Ok(Self::from_seed(seed)),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Self::load(path),
+            Err(e) => Err(e.error),
+        }
     }
 
     /// Build an identity directly from a 32-byte seed (tests, or a key supplied
@@ -100,7 +104,7 @@ impl ChatIdentity {
 
 impl FrameSigner for ChatIdentity {
     fn sign(&self, payload: &[u8]) -> [u8; SIG_LEN] {
-        crate::mldsa::sign(&self.signing,payload)
+        crate::mldsa::sign(&self.signing, payload)
     }
 }
 
@@ -122,7 +126,10 @@ mod tests {
         let payload = b"(hello @research :from @aria :key \"...\")";
         let sig = id.sign(payload);
         let vk = verifying_key(&id);
-        assert!(vk.verify(payload, &Signature::from_slice(&sig).unwrap()).is_ok());
+        assert!(
+            vk.verify(payload, &Signature::from_slice(&sig).unwrap())
+                .is_ok()
+        );
         // A tampered payload must fail.
         assert!(
             vk.verify(b"tampered", &Signature::from_slice(&sig).unwrap())
@@ -135,6 +142,27 @@ mod tests {
         let id = ChatIdentity::from_seed([1u8; 32]);
         use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
         assert_eq!(B64.decode(id.public_key_b64()).unwrap().len(), 2592);
+    }
+
+    #[test]
+    fn simultaneous_creators_share_the_published_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("router.key");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let tasks: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        ChatIdentity::load_or_create(&path)
+                            .unwrap()
+                            .public_key_b64()
+                    })
+                })
+                .collect();
+            let keys: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap()).collect();
+            assert!(keys.iter().all(|key| key == &keys[0]));
+        });
     }
 
     #[test]
