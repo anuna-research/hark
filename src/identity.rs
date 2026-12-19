@@ -98,7 +98,7 @@ impl ChatIdentity {
     /// The 32-byte seed, exposed only inside the crate so the MLS module can
     /// build the leaf signer from the *same* identity key (SPEC-013 ADR-002).
     pub(crate) fn signing_seed(&self) -> [u8; 32] {
-        (*self.signing.as_seed()).into()
+        self.signing.seed()
     }
 }
 
@@ -173,7 +173,16 @@ mod tests {
         let a = ChatIdentity::load_or_create(&path).expect("create");
         let b = ChatIdentity::load_or_create(&path).expect("reload");
         assert_eq!(a.public_key_b64(), b.public_key_b64());
-        assert_eq!(a.sign(b"x"), b.sign(b"x"));
+        assert!(crate::mldsa::verify(
+            &a.verifying_key_bytes(),
+            b"x",
+            &b.sign(b"x")
+        ));
+        assert!(crate::mldsa::verify(
+            &b.verifying_key_bytes(),
+            b"x",
+            &a.sign(b"x")
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

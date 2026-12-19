@@ -26,7 +26,7 @@ clap = { version = "4.5", features = ["derive", "env"] }
 config = "0.15"
 curve25519-dalek = { version = "4", features = ["digest"] }
 directories = "6.0"
-ml-dsa = "0.1"
+aws-lc-rs = {version = "=1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"]}
 fs2 = "0.4"
 futures-util = "0.3"
 hkdf = "0.12"

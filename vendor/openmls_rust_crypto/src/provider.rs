@@ -5,12 +5,17 @@ use aes_gcm::{
     Aes128Gcm, Aes256Gcm, KeyInit,
 };
 use chacha20poly1305::ChaCha20Poly1305;
-use p256::ecdsa::signature::Signer;
 use getrandom::SysRng;
 use hkdf::Hkdf;
 use hpke::Hpke;
 use hpke_rs_crypto::types as hpke_types;
-use hpke_rs_rust_crypto::HpkeRustCrypto;
+#[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", not(target_arch = "wasm32")))]
+#[path = "aws_hpke.rs"]
+mod aws_hpke;
+#[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", not(target_arch = "wasm32")))]
+use aws_hpke::MlsHpke;
+#[cfg(any(not(feature = "draft-ietf-mls-pq-ciphersuites"), target_arch = "wasm32"))]
+use hpke_rs_rust_crypto::HpkeRustCrypto as MlsHpke;
 use openmls_traits::{
     crypto::OpenMlsCrypto,
     random::OpenMlsRand,
@@ -19,6 +24,7 @@ use openmls_traits::{
         HpkeCiphertext, HpkeConfig, HpkeKdfType, HpkeKemType, HpkeKeyPair, SignatureScheme,
     },
 };
+use p256::ecdsa::signature::Signer;
 use p256::{
     ecdsa::{signature::Verifier, Signature, SigningKey, VerifyingKey},
     elliptic_curve::Generate as _,
@@ -95,7 +101,7 @@ fn aead_mode(aead: HpkeAeadType) -> hpke_types::AeadAlgorithm {
 // The ML-DSA operations are never inlined. With ML-DSA-87 they take more than 100 KiB of stack,
 // which `signature_key_gen`, `sign` and `verify_signature` would otherwise reserve on every call,
 // whatever the signature scheme.
-#[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+#[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
 #[inline(never)]
 fn ml_dsa_key_gen<P: ml_dsa::MlDsaParams>(
     rng: &RwLock<rand_chacha::ChaCha20Rng>,
@@ -112,7 +118,7 @@ fn ml_dsa_key_gen<P: ml_dsa::MlDsaParams>(
     Ok((sk, pk))
 }
 
-#[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+#[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
 #[inline(never)]
 fn ml_dsa_verify<P: ml_dsa::MlDsaParams>(
     data: &[u8],
@@ -132,7 +138,7 @@ fn ml_dsa_verify<P: ml_dsa::MlDsaParams>(
         .map_err(|_| CryptoError::InvalidSignature)
 }
 
-#[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+#[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
 #[inline(never)]
 fn ml_dsa_sign<P: ml_dsa::MlDsaParams>(data: &[u8], key: &[u8]) -> Result<Vec<u8>, CryptoError> {
     use ml_dsa::Signer;
@@ -323,11 +329,23 @@ impl OpenMlsCrypto for RustCrypto {
                 let pk = k.verifying_key().to_sec1_point(false).as_bytes().into();
                 Ok((k.to_bytes().as_slice().into(), pk))
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(
+                feature = "draft-ietf-mls-pq-ciphersuites",
+                not(target_arch = "wasm32")
+            ))]
+            SignatureScheme::MLDSA44 | SignatureScheme::MLDSA65 | SignatureScheme::MLDSA87 => {
+                use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair};
+                let algorithm = native_signing_algorithm(alg)?;
+                let key = PqdsaKeyPair::generate(algorithm)
+                    .map_err(|_| CryptoError::InsufficientRandomness)?;
+                let seed = key.seed().map_err(|_| CryptoError::CryptoLibraryError)?;
+                Ok((seed.as_ref().to_vec(), key.public_key().as_ref().to_vec()))
+            }
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA44 => ml_dsa_key_gen::<ml_dsa::MlDsa44>(&self.rng),
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA65 => ml_dsa_key_gen::<ml_dsa::MlDsa65>(&self.rng),
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA87 => ml_dsa_key_gen::<ml_dsa::MlDsa87>(&self.rng),
             _ => Err(CryptoError::UnsupportedSignatureScheme),
         }
@@ -360,11 +378,38 @@ impl OpenMlsCrypto for RustCrypto {
                 )
                 .map_err(|_| CryptoError::InvalidSignature)
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(
+                feature = "draft-ietf-mls-pq-ciphersuites",
+                not(target_arch = "wasm32")
+            ))]
+            SignatureScheme::MLDSA44 => {
+                aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_44, pk)
+                    .verify(data, signature)
+                    .map_err(|_| CryptoError::InvalidSignature)
+            }
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA44 => ml_dsa_verify::<ml_dsa::MlDsa44>(data, pk, signature),
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(
+                feature = "draft-ietf-mls-pq-ciphersuites",
+                not(target_arch = "wasm32")
+            ))]
+            SignatureScheme::MLDSA65 => {
+                aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_65, pk)
+                    .verify(data, signature)
+                    .map_err(|_| CryptoError::InvalidSignature)
+            }
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA65 => ml_dsa_verify::<ml_dsa::MlDsa65>(data, pk, signature),
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(
+                feature = "draft-ietf-mls-pq-ciphersuites",
+                not(target_arch = "wasm32")
+            ))]
+            SignatureScheme::MLDSA87 => {
+                aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_87, pk)
+                    .verify(data, signature)
+                    .map_err(|_| CryptoError::InvalidSignature)
+            }
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA87 => ml_dsa_verify::<ml_dsa::MlDsa87>(data, pk, signature),
             _ => Err(CryptoError::UnsupportedSignatureScheme),
         }
@@ -390,11 +435,30 @@ impl OpenMlsCrypto for RustCrypto {
                 let signature: p384::ecdsa::Signature = k.sign(data);
                 Ok(signature.to_der().to_bytes().into())
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(
+                feature = "draft-ietf-mls-pq-ciphersuites",
+                not(target_arch = "wasm32")
+            ))]
+            SignatureScheme::MLDSA44 | SignatureScheme::MLDSA65 | SignatureScheme::MLDSA87 => {
+                use aws_lc_rs::signature::PqdsaKeyPair;
+                let algorithm = native_signing_algorithm(alg)?;
+                if key.len() != 32 {
+                    return Err(CryptoError::CryptoLibraryError);
+                }
+                let signer = PqdsaKeyPair::from_seed(algorithm, key)
+                    .map_err(|_| CryptoError::CryptoLibraryError)?;
+                let mut signature = vec![0; algorithm.signature_len()];
+                let len = signer
+                    .sign(data, &mut signature)
+                    .map_err(|_| CryptoError::CryptoLibraryError)?;
+                signature.truncate(len);
+                Ok(signature)
+            }
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA44 => ml_dsa_sign::<ml_dsa::MlDsa44>(data, key),
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA65 => ml_dsa_sign::<ml_dsa::MlDsa65>(data, key),
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA87 => ml_dsa_sign::<ml_dsa::MlDsa87>(data, key),
             _ => Err(CryptoError::UnsupportedSignatureScheme),
         }
@@ -554,8 +618,8 @@ impl OpenMlsCrypto for RustCrypto {
     }
 }
 
-fn hpke_from_config(config: HpkeConfig) -> Hpke<HpkeRustCrypto> {
-    Hpke::<HpkeRustCrypto>::new(
+fn hpke_from_config(config: HpkeConfig) -> Hpke<MlsHpke> {
+    Hpke::<MlsHpke>::new(
         hpke::Mode::Base,
         kem_mode(config.0),
         kdf_mode(config.1),
@@ -564,8 +628,8 @@ fn hpke_from_config(config: HpkeConfig) -> Hpke<HpkeRustCrypto> {
 }
 
 #[cfg(feature = "targeted-messages-draft")]
-fn hpke_psk_from_config(config: HpkeConfig) -> Hpke<HpkeRustCrypto> {
-    Hpke::<HpkeRustCrypto>::new(
+fn hpke_psk_from_config(config: HpkeConfig) -> Hpke<MlsHpke> {
+    Hpke::<MlsHpke>::new(
         hpke::Mode::Psk,
         kem_mode(config.0),
         kdf_mode(config.1),
@@ -747,5 +811,21 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(all(
+    feature = "draft-ietf-mls-pq-ciphersuites",
+    not(target_arch = "wasm32")
+))]
+fn native_signing_algorithm(
+    scheme: SignatureScheme,
+) -> Result<&'static aws_lc_rs::signature::PqdsaSigningAlgorithm, CryptoError> {
+    use aws_lc_rs::signature::{ML_DSA_44_SIGNING, ML_DSA_65_SIGNING, ML_DSA_87_SIGNING};
+    match scheme {
+        SignatureScheme::MLDSA44 => Ok(&ML_DSA_44_SIGNING),
+        SignatureScheme::MLDSA65 => Ok(&ML_DSA_65_SIGNING),
+        SignatureScheme::MLDSA87 => Ok(&ML_DSA_87_SIGNING),
+        _ => Err(CryptoError::CryptoLibraryError),
     }
 }

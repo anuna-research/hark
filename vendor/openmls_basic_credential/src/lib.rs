@@ -96,7 +96,27 @@ impl Signer for SignatureKeyPair {
                 let signature: p384::ecdsa::Signature = k.sign(payload);
                 Ok(signature.to_der().to_bytes().into())
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(
+                feature = "draft-ietf-mls-pq-ciphersuites",
+                not(target_arch = "wasm32")
+            ))]
+            SignatureScheme::MLDSA44 | SignatureScheme::MLDSA65 | SignatureScheme::MLDSA87 => {
+                use aws_lc_rs::signature::PqdsaKeyPair;
+                let algorithm = native_signing_algorithm(self.signature_scheme)
+                    .map_err(|_| SignerError::SigningError)?;
+                if self.private.as_slice().len() != 32 {
+                    return Err(SignerError::SigningError);
+                }
+                let signer = PqdsaKeyPair::from_seed(algorithm, self.private.as_slice())
+                    .map_err(|_| SignerError::SigningError)?;
+                let mut signature = vec![0; algorithm.signature_len()];
+                let len = signer
+                    .sign(payload, &mut signature)
+                    .map_err(|_| SignerError::SigningError)?;
+                signature.truncate(len);
+                Ok(signature)
+            }
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA44 => {
                 use ml_dsa::Signer;
                 let seed: &ml_dsa::Seed = self
@@ -108,7 +128,7 @@ impl Signer for SignatureKeyPair {
                 let signature = k.sign(payload);
                 Ok(signature.encode().to_vec())
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA65 => {
                 use ml_dsa::Signer;
                 let seed: &ml_dsa::Seed = self
@@ -120,7 +140,7 @@ impl Signer for SignatureKeyPair {
                 let signature = k.sign(payload);
                 Ok(signature.encode().to_vec())
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA87 => {
                 use ml_dsa::Signer;
                 let seed: &ml_dsa::Seed = self
@@ -193,7 +213,22 @@ impl SignatureKeyPair {
                 let pk = k.verifying_key().to_sec1_point(false).as_bytes().into();
                 (k.to_bytes().as_slice().into(), pk)
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(
+                feature = "draft-ietf-mls-pq-ciphersuites",
+                not(target_arch = "wasm32")
+            ))]
+            SignatureScheme::MLDSA44 | SignatureScheme::MLDSA65 | SignatureScheme::MLDSA87 => {
+                use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair};
+                let algorithm = native_signing_algorithm(signature_scheme)?;
+                let key = PqdsaKeyPair::generate(algorithm)
+                    .map_err(|_| CryptoError::InsufficientRandomness)?;
+                let seed = key.seed().map_err(|_| CryptoError::CryptoLibraryError)?;
+                (
+                    seed.as_ref().to_vec().into(),
+                    key.public_key().as_ref().to_vec(),
+                )
+            }
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA44 => {
                 use ml_dsa::{Generate, Keypair};
                 let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::generate();
@@ -201,7 +236,7 @@ impl SignatureKeyPair {
                 let sk = sk.to_seed().to_vec();
                 (sk.into(), pk)
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA65 => {
                 use ml_dsa::{Generate, Keypair};
                 let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::generate();
@@ -209,7 +244,7 @@ impl SignatureKeyPair {
                 let sk = sk.to_seed().to_vec();
                 (sk.into(), pk)
             }
-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA87 => {
                 use ml_dsa::{Generate, Keypair};
                 let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::generate();
@@ -463,5 +498,21 @@ mod tests {
         assert_eq!(kp.private.as_slice(), private_bytes.as_slice());
         assert_eq!(kp.public(), public_bytes.as_slice());
         assert_eq!(kp.signature_scheme(), SignatureScheme::MLDSA87);
+    }
+}
+
+#[cfg(all(
+    feature = "draft-ietf-mls-pq-ciphersuites",
+    not(target_arch = "wasm32")
+))]
+fn native_signing_algorithm(
+    scheme: SignatureScheme,
+) -> Result<&'static aws_lc_rs::signature::PqdsaSigningAlgorithm, CryptoError> {
+    use aws_lc_rs::signature::{ML_DSA_44_SIGNING, ML_DSA_65_SIGNING, ML_DSA_87_SIGNING};
+    match scheme {
+        SignatureScheme::MLDSA44 => Ok(&ML_DSA_44_SIGNING),
+        SignatureScheme::MLDSA65 => Ok(&ML_DSA_65_SIGNING),
+        SignatureScheme::MLDSA87 => Ok(&ML_DSA_87_SIGNING),
+        _ => Err(CryptoError::CryptoLibraryError),
     }
 }
