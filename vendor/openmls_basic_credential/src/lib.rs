@@ -117,40 +117,15 @@ impl Signer for SignatureKeyPair {
                 Ok(signature)
             }
             #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
-            SignatureScheme::MLDSA44 => {
-                use ml_dsa::Signer;
-                let seed: &ml_dsa::Seed = self
-                    .private
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| SignerError::SigningError)?;
-                let k = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(seed);
-                let signature = k.sign(payload);
-                Ok(signature.encode().to_vec())
-            }
-            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
-            SignatureScheme::MLDSA65 => {
-                use ml_dsa::Signer;
-                let seed: &ml_dsa::Seed = self
-                    .private
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| SignerError::SigningError)?;
-                let k = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(seed);
-                let signature = k.sign(payload);
-                Ok(signature.encode().to_vec())
-            }
-            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA87 => {
-                use ml_dsa::Signer;
-                let seed: &ml_dsa::Seed = self
+                let seed = self
                     .private
                     .as_slice()
                     .try_into()
                     .map_err(|_| SignerError::SigningError)?;
-                let k = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(seed);
-                let signature = k.sign(payload);
-                Ok(signature.encode().to_vec())
+                aws_lc_browser::sign87(seed, payload)
+                    .map(|s| s.to_vec())
+                    .map_err(|_| SignerError::SigningError)
             }
             _ => Err(SignerError::SigningError),
         }
@@ -229,28 +204,12 @@ impl SignatureKeyPair {
                 )
             }
             #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
-            SignatureScheme::MLDSA44 => {
-                use ml_dsa::{Generate, Keypair};
-                let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::generate();
-                let pk = sk.verifying_key().encode().to_vec();
-                let sk = sk.to_seed().to_vec();
-                (sk.into(), pk)
-            }
-            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
-            SignatureScheme::MLDSA65 => {
-                use ml_dsa::{Generate, Keypair};
-                let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::generate();
-                let pk = sk.verifying_key().encode().to_vec();
-                let sk = sk.to_seed().to_vec();
-                (sk.into(), pk)
-            }
-            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", target_arch = "wasm32"))]
             SignatureScheme::MLDSA87 => {
-                use ml_dsa::{Generate, Keypair};
-                let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::generate();
-                let pk = sk.verifying_key().encode().to_vec();
-                let sk = sk.to_seed().to_vec();
-                (sk.into(), pk)
+                let mut seed = [0; 32];
+                getrandom::fill(&mut seed).map_err(|_| CryptoError::InsufficientRandomness)?;
+                let public =
+                    aws_lc_browser::public87(&seed).map_err(|_| CryptoError::CryptoLibraryError)?;
+                (seed.to_vec().into(), public.to_vec())
             }
             _ => return Err(CryptoError::UnsupportedSignatureScheme),
         };

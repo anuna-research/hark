@@ -30,7 +30,7 @@ repository = "https://github.com/openmls/openmls/tree/main/openmls_rust_crypto"
 [features]
 draft-ietf-mls-pq-ciphersuites = [
     "openmls_traits/draft-ietf-mls-pq-ciphersuites",
-    "dep:ml-dsa",
+    "dep:aws-lc-browser",
     "dep:aws-lc-rs",
     "dep:aws-lc-sys",
 ]
@@ -88,20 +88,15 @@ package = "hpke-rs"
 [dependencies.hpke-rs-crypto]
 version = "0.8"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.hpke-rs-rust-crypto]
-version = "0.8"
-features = ["experimental"]
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies.hpke-rs-rust-crypto]
+[dependencies.hpke-rs-rust-crypto]
 version = "0.8"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aws-lc-sys = { version = "=0.48.0", optional = true }
 aws-lc-rs = {version = "=1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"], optional = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.ml-dsa]
-version = "0.1.0"
-optional = true
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+aws-lc-browser = { git = "https://git.anuna.io/anuna-research/did-crdt.git", rev = "ba3bb2d08d04b742e8db86a791a0f47ebc085b91" , optional = true }
 
 [dependencies.openmls_memory_storage]
 version = "0.7.0-rc.3"

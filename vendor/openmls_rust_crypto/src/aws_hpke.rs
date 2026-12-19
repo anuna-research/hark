@@ -1,93 +1,131 @@
 //! HPKE provider for our ML-KEM-1024 suite. Keep hpke-rs framing, AEAD and KDF.
 //! Persist the same 64-byte FIPS 203 seed as the browser implementation.
-use aws_lc_rs::kem::{EncapsulationKey, ML_KEM_1024};
-use aws_lc_sys as lc;
 use hpke_rs_crypto::{
     error::Error,
     types::{self, AeadAlgorithm, KemAlgorithm},
     HpkeCrypto, HpkeDefaultPrng, TryRng,
 };
 use hpke_rs_rust_crypto::HpkeRustCrypto as Base;
-use std::ptr::null_mut;
 
 #[derive(Debug)]
 pub(super) struct MlsHpke;
 
-struct Context(*mut lc::EVP_PKEY_CTX);
-struct Key(*mut lc::EVP_PKEY);
+#[cfg(not(target_arch = "wasm32"))]
+mod kem {
+    use super::Error;
+    use aws_lc_rs::kem::{EncapsulationKey, ML_KEM_1024};
+    use aws_lc_sys as lc;
+    use std::ptr::null_mut;
+    struct Context(*mut lc::EVP_PKEY_CTX);
+    struct Key(*mut lc::EVP_PKEY);
 
-impl Drop for Context {
-    fn drop(&mut self) {
-        // SAFETY: unique owner of an AWS-LC context, free accepts NULL.
-        unsafe { lc::EVP_PKEY_CTX_free(self.0) }
-    }
-}
-impl Drop for Key {
-    fn drop(&mut self) {
-        // SAFETY: unique owner of the key returned by keygen, free accepts NULL.
-        unsafe { lc::EVP_PKEY_free(self.0) }
-    }
-}
-impl Key {
-    fn expand(seed: &[u8]) -> Result<Self, Error> {
-        if seed.len() != 64 {
-            return Err(Error::KemInvalidSecretKey);
+    impl Drop for Context {
+        fn drop(&mut self) {
+            // SAFETY: unique owner of an AWS-LC context, free accepts NULL.
+            unsafe { lc::EVP_PKEY_CTX_free(self.0) }
         }
-        // aws-lc-rs accepts only expanded ML-KEM secret keys. Use the pinned
-        // AWS-LC experimental deterministic keygen API for seeded MLS keys.
-        // SAFETY: check every allocation before use. The 64-byte seed and
-        // output pointer remain live for the call. Neither is retained.
-        unsafe {
-            let ctx = Context(lc::EVP_PKEY_CTX_new_id(lc::EVP_PKEY_KEM, null_mut()));
-            let mut key = Key(null_mut());
-            let mut len = seed.len();
-            if ctx.0.is_null()
-                || lc::EVP_PKEY_keygen_init(ctx.0) != 1
-                || lc::EVP_PKEY_CTX_kem_set_params(ctx.0, lc::NID_MLKEM1024) != 1
-                || lc::EVP_PKEY_keygen_deterministic(ctx.0, &mut key.0, seed.as_ptr(), &mut len)
-                    != 1
-                || key.0.is_null()
-            {
+    }
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: unique owner of the key returned by keygen, free accepts NULL.
+            unsafe { lc::EVP_PKEY_free(self.0) }
+        }
+    }
+    impl Key {
+        fn expand(seed: &[u8]) -> Result<Self, Error> {
+            if seed.len() != 64 {
                 return Err(Error::KemInvalidSecretKey);
             }
-            Ok(key)
-        }
-    }
-    fn public(&self) -> Result<Vec<u8>, Error> {
-        let mut pk = vec![0; 1568];
-        let mut len = pk.len();
-        // SAFETY: self holds a live ML-KEM-1024 key and len bounds the output.
-        if unsafe { lc::EVP_PKEY_get_raw_public_key(self.0, pk.as_mut_ptr(), &mut len) } != 1
-            || len != pk.len()
-        {
-            return Err(Error::KemInvalidPublicKey);
-        }
-        Ok(pk)
-    }
-    fn decapsulate(&self, ct: &[u8]) -> Result<Vec<u8>, Error> {
-        if ct.len() != 1568 {
-            return Err(Error::KemInvalidCiphertext);
-        }
-        let mut secret = vec![0; 32];
-        let mut len = secret.len();
-        // SAFETY: the key outlives the context. Both buffers are valid for
-        // the indicated lengths and the input is disjoint from the output.
-        unsafe {
-            let ctx = Context(lc::EVP_PKEY_CTX_new(self.0, null_mut()));
-            if ctx.0.is_null()
-                || lc::EVP_PKEY_decapsulate(
-                    ctx.0,
-                    secret.as_mut_ptr(),
-                    &mut len,
-                    ct.as_ptr(),
-                    ct.len(),
-                ) != 1
-                || len != secret.len()
-            {
-                return Err(Error::KemInvalidCiphertext);
+            // aws-lc-rs accepts only expanded ML-KEM secret keys. Use the pinned
+            // AWS-LC experimental deterministic keygen API for seeded MLS keys.
+            // SAFETY: check every allocation before use. The 64-byte seed and
+            // output pointer remain live for the call. Neither is retained.
+            unsafe {
+                let ctx = Context(lc::EVP_PKEY_CTX_new_id(lc::EVP_PKEY_KEM, null_mut()));
+                let mut key = Key(null_mut());
+                let mut len = seed.len();
+                if ctx.0.is_null()
+                    || lc::EVP_PKEY_keygen_init(ctx.0) != 1
+                    || lc::EVP_PKEY_CTX_kem_set_params(ctx.0, lc::NID_MLKEM1024) != 1
+                    || lc::EVP_PKEY_keygen_deterministic(ctx.0, &mut key.0, seed.as_ptr(), &mut len)
+                        != 1
+                    || key.0.is_null()
+                {
+                    return Err(Error::KemInvalidSecretKey);
+                }
+                Ok(key)
             }
         }
-        Ok(secret)
+        fn public(&self) -> Result<Vec<u8>, Error> {
+            let mut pk = vec![0; 1568];
+            let mut len = pk.len();
+            // SAFETY: self holds a live ML-KEM-1024 key and len bounds the output.
+            if unsafe { lc::EVP_PKEY_get_raw_public_key(self.0, pk.as_mut_ptr(), &mut len) } != 1
+                || len != pk.len()
+            {
+                return Err(Error::KemInvalidPublicKey);
+            }
+            Ok(pk)
+        }
+        fn decapsulate(&self, ct: &[u8]) -> Result<Vec<u8>, Error> {
+            if ct.len() != 1568 {
+                return Err(Error::KemInvalidCiphertext);
+            }
+            let mut secret = vec![0; 32];
+            let mut len = secret.len();
+            // SAFETY: the key outlives the context. Both buffers are valid for
+            // the indicated lengths and the input is disjoint from the output.
+            unsafe {
+                let ctx = Context(lc::EVP_PKEY_CTX_new(self.0, null_mut()));
+                if ctx.0.is_null()
+                    || lc::EVP_PKEY_decapsulate(
+                        ctx.0,
+                        secret.as_mut_ptr(),
+                        &mut len,
+                        ct.as_ptr(),
+                        ct.len(),
+                    ) != 1
+                    || len != secret.len()
+                {
+                    return Err(Error::KemInvalidCiphertext);
+                }
+            }
+            Ok(secret)
+        }
+    }
+
+    pub(super) fn public(seed: &[u8]) -> Result<Vec<u8>, Error> {
+        Key::expand(seed)?.public()
+    }
+    pub(super) fn decaps(seed: &[u8], ct: &[u8]) -> Result<Vec<u8>, Error> {
+        Key::expand(seed)?.decapsulate(ct)
+    }
+    pub(super) fn encaps(pk_r: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let key =
+            EncapsulationKey::new(&ML_KEM_1024, pk_r).map_err(|_| Error::KemInvalidPublicKey)?;
+        let (ct, ss) = key.encapsulate().map_err(|_| Error::KemInvalidPublicKey)?;
+        Ok((ss.as_ref().to_vec(), ct.as_ref().to_vec()))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod kem {
+    use super::Error;
+    pub(super) fn public(seed: &[u8]) -> Result<Vec<u8>, Error> {
+        aws_lc_browser::public1024(seed.try_into().map_err(|_| Error::KemInvalidSecretKey)?)
+            .map(|p| p.to_vec())
+            .map_err(|_| Error::KemInvalidSecretKey)
+    }
+    pub(super) fn decaps(seed: &[u8], ct: &[u8]) -> Result<Vec<u8>, Error> {
+        aws_lc_browser::decaps1024(
+            seed.try_into().map_err(|_| Error::KemInvalidSecretKey)?,
+            ct.try_into().map_err(|_| Error::KemInvalidCiphertext)?,
+        )
+        .map_err(|_| Error::KemInvalidCiphertext)
+    }
+    pub(super) fn encaps(pk: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        aws_lc_browser::encaps1024(pk.try_into().map_err(|_| Error::KemInvalidPublicKey)?)
+            .map_err(|_| Error::KemInvalidPublicKey)
     }
 }
 
@@ -117,11 +155,11 @@ impl HpkeCrypto for MlsHpke {
         let mut seed = vec![0; 64];
         prng.try_fill_bytes(&mut seed)
             .map_err(|_| Error::InsufficientRandomness)?;
-        Ok((Key::expand(&seed)?.public()?, seed))
+        Ok((kem::public(&seed)?, seed))
     }
     fn kem_key_gen_derand(alg: KemAlgorithm, seed: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Error> {
         Self::supports_kem(alg)?;
-        Ok((Key::expand(seed)?.public()?, seed.to_vec()))
+        Ok((kem::public(seed)?, seed.to_vec()))
     }
     fn kem_encaps(
         alg: KemAlgorithm,
@@ -129,14 +167,11 @@ impl HpkeCrypto for MlsHpke {
         _prng: &mut Self::HpkePrng,
     ) -> Result<(Vec<u8>, Vec<u8>), Error> {
         Self::supports_kem(alg)?;
-        let key =
-            EncapsulationKey::new(&ML_KEM_1024, pk_r).map_err(|_| Error::KemInvalidPublicKey)?;
-        let (ct, ss) = key.encapsulate().map_err(|_| Error::KemInvalidPublicKey)?;
-        Ok((ss.as_ref().to_vec(), ct.as_ref().to_vec()))
+        kem::encaps(pk_r)
     }
     fn kem_decaps(alg: KemAlgorithm, ct: &[u8], sk_r: &[u8]) -> Result<Vec<u8>, Error> {
         Self::supports_kem(alg)?;
-        Key::expand(sk_r)?.decapsulate(ct)
+        kem::decaps(sk_r, ct)
     }
     // hpke-rs falls back to kem_encaps for randomized encapsulation.
     fn kem_encaps_derand(_: KemAlgorithm, _: &[u8], _: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Error> {
