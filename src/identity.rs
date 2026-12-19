@@ -1,27 +1,23 @@
 //! The agent's cbcl-chat signing identity (IMPL-003 Phase 2; SPEC-001 CON-006).
 //!
-//! A persisted Ed25519 keypair — the agent's cryptographic identity on
+//! A persisted ML-DSA-87 keypair — the agent's cryptographic identity on
 //! `/chat/v1`. The hub enrols the public key against the agent's handle on the
 //! first signed `hello` (TOFU) and thereafter requires the same key, so the
 //! signer here is *who the agent is* on the wire.
 //!
-//! This is the one piece of cryptography V1 ships, and it is deliberately
-//! standard: RFC 8032 Ed25519 via the audited `ed25519-dalek`, the same
-//! primitive the cbcl-chat browser client uses (WebCrypto) and the hub verifies
-//! (libsodium). It implements [`crate::chat_frame::FrameSigner`], so it plugs
-//! into the frame codec at the single crypto seam and nothing else in the
-//! transport touches keys.
+//! FIPS 204 ML-DSA-87 via RustCrypto. The signing input is the same
+//! domain-separated envelope used by the browser and the hub.
 
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use ed25519_dalek::{Signer, SigningKey};
+use crate::mldsa::SigningKey;
 
 use crate::chat_frame::{FrameSigner, SIG_LEN};
 
-/// The agent's Ed25519 signing identity for cbcl-chat.
+/// The agent's ML-DSA-87 signing identity for cbcl-chat.
 pub struct ChatIdentity {
     signing: SigningKey,
 }
@@ -40,7 +36,7 @@ impl ChatIdentity {
                     std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         format!(
-                            "identity file {} is not a 32-byte Ed25519 seed",
+                            "identity file {} is not a 32-byte ML-DSA-87 seed",
                             path.display()
                         ),
                     )
@@ -79,32 +75,32 @@ impl ChatIdentity {
     /// out of band).
     pub fn from_seed(seed: [u8; 32]) -> Self {
         Self {
-            signing: SigningKey::from_bytes(&seed),
+            signing: crate::mldsa::from_seed(&seed),
         }
     }
 
-    /// The raw 32-byte Ed25519 public key, base64 (standard) — the value for a
+    /// The raw 2592-byte ML-DSA-87 public key, base64 (standard) — the value for a
     /// `hello`'s `:key`, matching the browser's `pubB64`.
     pub fn public_key_b64(&self) -> String {
-        B64.encode(self.signing.verifying_key().to_bytes())
+        B64.encode(crate::mldsa::public(&self.signing))
     }
 
-    /// The raw 32-byte Ed25519 public key — the same key SPEC-013 REQ-007 uses
+    /// The raw 2592-byte ML-DSA-87 public key — the same key SPEC-013 REQ-007 uses
     /// as the MLS leaf signature key.
-    pub fn verifying_key_bytes(&self) -> [u8; 32] {
-        self.signing.verifying_key().to_bytes()
+    pub fn verifying_key_bytes(&self) -> [u8; 2592] {
+        crate::mldsa::public(&self.signing)
     }
 
     /// The 32-byte seed, exposed only inside the crate so the MLS module can
     /// build the leaf signer from the *same* identity key (SPEC-013 ADR-002).
     pub(crate) fn signing_seed(&self) -> [u8; 32] {
-        self.signing.to_bytes()
+        (*self.signing.as_seed()).into()
     }
 }
 
 impl FrameSigner for ChatIdentity {
     fn sign(&self, payload: &[u8]) -> [u8; SIG_LEN] {
-        self.signing.sign(payload).to_bytes()
+        crate::mldsa::sign(&self.signing,payload)
     }
 }
 
@@ -112,12 +108,12 @@ impl FrameSigner for ChatIdentity {
 mod tests {
     use super::ChatIdentity;
     use crate::chat_frame::FrameSigner;
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    use crate::mldsa::{Detached as Signature, VerifyingKey};
 
     fn verifying_key(id: &ChatIdentity) -> VerifyingKey {
         use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
         let bytes = B64.decode(id.public_key_b64()).expect("valid base64");
-        VerifyingKey::from_bytes(&bytes.try_into().expect("32 bytes")).expect("valid key")
+        VerifyingKey::from_bytes(&bytes).expect("valid key")
     }
 
     #[test]
@@ -126,19 +122,19 @@ mod tests {
         let payload = b"(hello @research :from @aria :key \"...\")";
         let sig = id.sign(payload);
         let vk = verifying_key(&id);
-        assert!(vk.verify(payload, &Signature::from_bytes(&sig)).is_ok());
+        assert!(vk.verify(payload, &Signature::from_slice(&sig).unwrap()).is_ok());
         // A tampered payload must fail.
         assert!(
-            vk.verify(b"tampered", &Signature::from_bytes(&sig))
+            vk.verify(b"tampered", &Signature::from_slice(&sig).unwrap())
                 .is_err()
         );
     }
 
     #[test]
-    fn pubkey_is_32_bytes_base64() {
+    fn pubkey_is_2592_bytes_base64() {
         let id = ChatIdentity::from_seed([1u8; 32]);
         use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-        assert_eq!(B64.decode(id.public_key_b64()).unwrap().len(), 32);
+        assert_eq!(B64.decode(id.public_key_b64()).unwrap().len(), 2592);
     }
 
     #[test]

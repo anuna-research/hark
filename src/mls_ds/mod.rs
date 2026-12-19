@@ -31,7 +31,7 @@ pub const MLS_DS_V1_RAW_SHA256: &str =
 pub const MLS_DS_V1_CANONICAL_HASH: &str =
     "sha256:922ba8bf9eb62a07b81989a9bfe6754a626b2edaf4d3f52e3fc4b41321261858";
 pub const MLS_DS_V1_NATIVE_HASH: &str =
-    "f1220022bdb93c9a95ae07daee4badd0b1056e41a73b72e91737fdd0e93806a090a33";
+    "f1220000de47cbbec6d611bbba31994c201a16229e273f95a166307b6231b7c239e5e";
 
 /// Install the closed-world `mls-ds/v1` dialect into a fresh registry (CON-011). The registry
 /// IS the recogniser's language: `run_pipeline_full` validates every inbound payload against it.
@@ -114,7 +114,7 @@ pub struct RecordResponse {
     pub seq: i64,
     pub prev_hash: String,
     pub record_hash: String,
-    pub record_signature: [u8; 64],
+    pub record_signature: [u8; 4627],
     pub log_record: SExpr,
     /// The immutable genesis anchor this record names (bound by [`bind_record_anchor`]).
     pub genesis_ref: String,
@@ -163,7 +163,7 @@ pub fn bind_record_anchor(record_genesis_ref: &str, saved_anchor: Option<&str>) 
 /// `transition_client` record-admission core (CON-005 / REQ-034). `ds_vk` is the pinned DS key.
 /// The immutable-anchor binding ([`bind_record_anchor`]) composes AHEAD of this (REQ-127); this
 /// core owns the header authenticity (hash + DS signature) and positional exact-next clauses.
-pub fn transition_record(log: &ClientLog, ds_vk: &[u8; 32], resp: &RecordResponse) -> Verdict {
+pub fn transition_record(log: &ClientLog, ds_vk: &[u8; 2592], resp: &RecordResponse) -> Verdict {
     if record_hash(&resp.log_record) != resp.record_hash {
         return Verdict::Violation("ds-equivocation:record-hash-mismatch");
     }
@@ -193,9 +193,9 @@ pub struct OutstandingRead {
 /// CON-012 response frame verification. Rejects response-frame-for-request-frame substitution.
 pub fn verify_response_frame(
     o: &OutstandingRead,
-    ds_vk: &[u8; 32],
+    ds_vk: &[u8; 2592],
     resp: &DomainTuple,
-    sig: &[u8; 64],
+    sig: &[u8; 4627],
 ) -> Result<(), &'static str> {
     if !resp.verify(ds_vk, sig) {
         return Err("response-signature-invalid");
@@ -220,7 +220,7 @@ pub fn verify_response_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mls_ds::protocol::Ed25519Keypair;
+    use crate::mls_ds::protocol::MlDsa87Keypair;
     use cbcl_core::sexpr::Atom;
 
     fn sym(s: &str) -> SExpr {
@@ -244,7 +244,7 @@ mod tests {
         assert!(recognize(&reg, "(totally-made-up-verb \"x\")").is_err());
     }
 
-    fn signed_record(seq: i64, prev_hash: &str, ds: &Ed25519Keypair) -> RecordResponse {
+    fn signed_record(seq: i64, prev_hash: &str, ds: &MlDsa87Keypair) -> RecordResponse {
         let rec = SExpr::List(vec![sym("log-v1"), st("room-alpha"), num(seq), st(prev_hash)]);
         let rh = record_hash(&rec);
         let sig = DomainTuple::Record { log_record: rec.clone() }.sign(ds);
@@ -253,12 +253,12 @@ mod tests {
 
     #[test]
     fn reducer_exact_next_applies_and_holds() {
-        let ds = Ed25519Keypair::from_seed(&[5u8; 32]);
+        let ds = MlDsa87Keypair::from_seed(&[5u8; 32]);
         let vk = ds.public_bytes();
         let log = ClientLog { cursor: 0, cursor_hash: H0.into() };
         assert!(matches!(transition_record(&log, &vk, &signed_record(1, H0, &ds)), Verdict::Applied { cursor: 1, .. }));
         assert_eq!(transition_record(&log, &vk, &signed_record(2, H0, &ds)), Verdict::NotNext);
-        let forger = Ed25519Keypair::from_seed(&[6u8; 32]);
+        let forger = MlDsa87Keypair::from_seed(&[6u8; 32]);
         assert_eq!(
             transition_record(&log, &vk, &signed_record(1, H0, &forger)),
             Verdict::Violation("ds-equivocation:record-signature-invalid")
@@ -282,7 +282,7 @@ mod tests {
     // response-frame-for-request-frame transplant and a non-pinned signer.
     #[test]
     fn verify_response_frame_binds_read_context_and_content() {
-        let ds = Ed25519Keypair::from_seed(&[7u8; 32]);
+        let ds = MlDsa87Keypair::from_seed(&[7u8; 32]);
         let vk = ds.public_bytes();
         let rch = format!("sha256:{}", "a".repeat(64));
         let resp = DomainTuple::Response {
@@ -303,7 +303,7 @@ mod tests {
         let o3 = OutstandingRead { session_id: "s".into(), frame_id: 1, request_content_hash: format!("sha256:{}", "b".repeat(64)) };
         assert_eq!(verify_response_frame(&o3, &vk, &resp, &sig), Err("request-content-mismatch"));
         // a non-pinned signer is rejected.
-        let forger = Ed25519Keypair::from_seed(&[8u8; 32]);
+        let forger = MlDsa87Keypair::from_seed(&[8u8; 32]);
         assert_eq!(verify_response_frame(&o, &forger.public_bytes(), &resp, &sig), Err("response-signature-invalid"));
     }
 }

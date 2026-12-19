@@ -16,7 +16,7 @@
 //! Body schema (this module is its normative definition; the hub's LFE handler mirrors it):
 //!   request:  `(next-record (read "<room>" <after_seq>) :caused-by "begin")`
 //!             `(genesis-get (read-genesis "<room>") :caused-by "begin")`
-//!   response: `(commit-record (record "<room>" <seq> "<prev>" "<record_hash>" "<sig_hex>"
+//!   response: `(commit-record (record "<room>" <seq> "<prev>" "<record_hash>" "<sig_b64>"
 //!                                     "<genesis_ref>" <log_record>) :caused-by "<req-hash>")`
 //!             `(at-head (head "<room>" <seq>) :caused-by "<req-hash>")`
 //!             `(genesis-anchor (anchor "<room>" "<anchor_hash>") :caused-by "<req-hash>")`
@@ -39,13 +39,13 @@ use super::{install_dialect, RecordResponse};
 #[derive(Debug)]
 pub enum DsInbound {
     /// A served log record (the `next-record` honest-path response).
-    Record(RecordResponse),
+    Record(Box<RecordResponse>),
     /// The cursor is at the head — nothing to pull; poll again later.
     AtHead { seq: i64 },
     /// The room's pinned immutable genesis anchor (CON-008 `genesis-get` response),
     /// carrying the DS verification key for first-contact TOFU pinning (interim until
     /// CON-009 attestation rides the pairing flow; a pin, once saved, never changes).
-    GenesisAnchor { anchor: String, ds_vk: [u8; 32] },
+    GenesisAnchor { anchor: String, ds_vk: Box<[u8; 2592]> },
     /// The DS refused the request (recognised, legal refusal).
     Rejected(String),
     /// The room reached closure (H10) — stop pulling.
@@ -197,7 +197,7 @@ impl DsWire {
         let body = items.get(1).ok_or("missing body")?;
         match verb.as_str() {
             "commit-record" | "commit-add-record" | "proposal-record" | "recovery-record" => {
-                self.decode_record(body).map(DsInbound::Record)
+                self.decode_record(body).map(Box::new).map(DsInbound::Record)
             }
             "at-head" => {
                 let items = body_items(body, "head")?;
@@ -209,7 +209,7 @@ impl DsWire {
                 self.bind_room(&str_at(items, 1, "room")?)?;
                 Ok(DsInbound::GenesisAnchor {
                     anchor: str_at(items, 2, "anchor-hash")?,
-                    ds_vk: pk32(&str_at(items, 3, "ds-vk")?)?,
+                    ds_vk: Box::new(decode_public_key(&str_at(items, 3, "ds-vk")?)?),
                 })
             }
             "record-admitted" => {
@@ -249,14 +249,14 @@ impl DsWire {
         let seq = num_at(items, 2, "seq")?;
         let prev_hash = str_at(items, 3, "prev")?;
         let record_hash = str_at(items, 4, "record-hash")?;
-        let sig_hex = str_at(items, 5, "sig")?;
+        let sig_b64 = str_at(items, 5, "sig")?;
         let genesis_ref = str_at(items, 6, "genesis-ref")?;
         let log_record = items.get(7).ok_or("missing log-record")?.clone();
         Ok(RecordResponse {
             seq,
             prev_hash,
             record_hash,
-            record_signature: sig64(&sig_hex)?,
+            record_signature: decode_signature(&sig_b64)?,
             log_record,
             genesis_ref,
         })
@@ -298,12 +298,12 @@ fn num_at(items: &[SExpr], i: usize, what: &str) -> Result<i64, String> {
         _ => Err(format!("missing/kind {what} at {i}")),
     }
 }
-/// Decode a 32-byte hex verification key.
-pub fn pk32(hex: &str) -> Result<[u8; 32], String> {
-    if hex.len() != 64 {
-        return Err("vk not 32 bytes hex".into());
+/// Decode a 2592-byte hex verification key.
+pub fn decode_public_key(hex: &str) -> Result<[u8; 2592], String> {
+    if hex.len() != 5184 {
+        return Err("vk not 2592 bytes hex".into());
     }
-    let mut out = [0u8; 32];
+    let mut out = [0u8; 2592];
     for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
         let s = std::str::from_utf8(chunk).map_err(|_| "vk not utf8")?;
         out[i] = u8::from_str_radix(s, 16).map_err(|_| "vk not hex")?;
@@ -311,14 +311,11 @@ pub fn pk32(hex: &str) -> Result<[u8; 32], String> {
     Ok(out)
 }
 
-fn sig64(hex: &str) -> Result<[u8; 64], String> {
-    if hex.len() != 128 {
-        return Err("sig not 64 bytes hex".into());
-    }
-    let mut out = [0u8; 64];
-    for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
-        let s = std::str::from_utf8(chunk).map_err(|_| "sig not utf8")?;
-        out[i] = u8::from_str_radix(s, 16).map_err(|_| "sig not hex")?;
+fn decode_signature(encoded: &str) -> Result<[u8; 4627], String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut out = [0;4627];
+    if encoded.len() != 6172 || STANDARD.decode_slice(encoded, &mut out) != Ok(out.len()) {
+        return Err("invalid ML-DSA-87 record signature".into());
     }
     Ok(out)
 }
@@ -334,19 +331,20 @@ pub fn response_frame(verb: &str, body: SExpr, req_hash: &str) -> SExpr {
 mod tests {
     use super::*;
     use crate::mls_ds::record_hash;
-    use crate::mls_ds::protocol::{DomainTuple, Ed25519Keypair};
+    use crate::mls_ds::protocol::{DomainTuple, MlDsa87Keypair};
 
     const H0: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
-    fn record_frame(room: &str, req_hash: &str, seq: i64, prev: &str, ds: &Ed25519Keypair) -> String {
+    fn record_frame(room: &str, req_hash: &str, seq: i64, prev: &str, ds: &MlDsa87Keypair) -> String {
         let log_record = SExpr::List(vec![sym("log-v1"), st(room), num(seq), st(prev)]);
         let rh = record_hash(&log_record);
         let sig = DomainTuple::Record { log_record: log_record.clone() }.sign(ds);
-        let hex: String = sig.iter().map(|b| format!("{b:02x}")).collect();
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let encoded = STANDARD.encode(sig);
         render(&response_frame(
             "commit-record",
             SExpr::List(vec![
-                sym("record"), st(room), num(seq), st(prev), st(&rh), st(&hex),
+                sym("record"), st(room), num(seq), st(prev), st(&rh), st(&encoded),
                 st("sha256:anchor"), log_record,
             ]),
             req_hash,
@@ -359,7 +357,7 @@ mod tests {
 
     #[test]
     fn request_then_matching_record_roundtrips() {
-        let ds = Ed25519Keypair::from_seed(&[42u8; 32]);
+        let ds = MlDsa87Keypair::from_seed(&[42u8; 32]);
         let mut w = DsWire::new("room-alpha");
         let req = w.next_record_request(0).expect("request recognised");
         assert_eq!(req, "(next-record (read \"room-alpha\" 0) :caused-by \"begin\")",
@@ -403,7 +401,7 @@ mod tests {
 
     #[test]
     fn con012_transplant_room_and_unsolicited_rejected() {
-        let ds = Ed25519Keypair::from_seed(&[42u8; 32]);
+        let ds = MlDsa87Keypair::from_seed(&[42u8; 32]);
         // a response naming a DIFFERENT request hash is a frame transplant
         let mut w = DsWire::new("room-alpha");
         w.next_record_request(0).unwrap();
@@ -447,7 +445,7 @@ mod tests {
 
         let mut w2 = DsWire::new("room-alpha");
         w2.genesis_get_request().unwrap();
-        let vk_hex = "ab".repeat(32);
+        let vk_hex = "ab".repeat(2592);
         let anchor = render(&response_frame(
             "genesis-anchor",
             SExpr::List(vec![sym("anchor"), st("room-alpha"), st("sha256:abc"), st(&vk_hex)]),
@@ -456,7 +454,7 @@ mod tests {
         match w2.inbound(&anchor).unwrap() {
             DsInbound::GenesisAnchor { anchor, ds_vk } => {
                 assert_eq!(anchor, "sha256:abc");
-                assert_eq!(ds_vk, [0xabu8; 32]);
+                assert_eq!(*ds_vk, [0xabu8; 2592]);
             }
             other => panic!("expected GenesisAnchor, got {other:?}"),
         }

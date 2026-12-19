@@ -51,7 +51,7 @@ impl PullDriver {
     /// NOTE: Add-authorization (`boundary::validate_v1_commit`) and the MLS apply/join outcome
     /// (CON-006) are the effectful shell's steps — they need the openmls engine and are invoked
     /// by the daemon around this call, not composed here.
-    pub fn on_record(&mut self, ds_vk: &[u8; 32], resp: &RecordResponse) -> Verdict {
+    pub fn on_record(&mut self, ds_vk: &[u8; 2592], resp: &RecordResponse) -> Verdict {
         self.outstanding = false;
         match bind_record_anchor(&resp.genesis_ref, self.saved_anchor.as_deref()) {
             AnchorBinding::Bound => {}
@@ -70,13 +70,13 @@ impl PullDriver {
 mod tests {
     use super::*;
     use crate::mls_ds::record_hash;
-    use crate::mls_ds::protocol::{DomainTuple, Ed25519Keypair};
+    use crate::mls_ds::protocol::{DomainTuple, MlDsa87Keypair};
     use cbcl_core::sexpr::{Atom, SExpr};
 
     const H0: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
     const ANCHOR: &str = "sha256:anchor";
 
-    fn signed_record(seq: i64, prev_hash: &str, ds: &Ed25519Keypair) -> RecordResponse {
+    fn signed_record(seq: i64, prev_hash: &str, ds: &MlDsa87Keypair) -> RecordResponse {
         let rec = SExpr::List(vec![
             SExpr::Atom(Atom::Symbol("log-v1".into())),
             SExpr::Atom(Atom::Str("room-alpha".into())),
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn single_outstanding_pull_and_cursor_advance() {
-        let ds = Ed25519Keypair::from_seed(&[5u8; 32]);
+        let ds = MlDsa87Keypair::from_seed(&[5u8; 32]);
         let vk = ds.public_bytes();
         let mut d = driver();
 
@@ -115,7 +115,7 @@ mod tests {
     // The anchor binding is COMPOSED into the live driver, ahead of positional admission.
     #[test]
     fn on_record_binds_the_immutable_anchor_before_admission() {
-        let ds = Ed25519Keypair::from_seed(&[5u8; 32]);
+        let ds = MlDsa87Keypair::from_seed(&[5u8; 32]);
         let vk = ds.public_bytes();
 
         // a record naming a FOREIGN anchor is ds-equivocation (before the positional/sig clause).

@@ -2,7 +2,7 @@
 //!
 //! hark's side of the encrypted-private-channel capability: OpenMLS pinned to
 //! the exact stack the web client's `cbcl-mls-wasm` builds against (ADR-003),
-//! with the MLS leaf credential signed by the agent's wire Ed25519 identity
+//! with the MLS leaf credential signed by the agent's wire ML-DSA-87 identity
 //! key (REQ-007, ADR-002) so MLS membership is anchored to the authenticated
 //! wire identity rather than a fresh keypair bound only by handle string.
 //!
@@ -39,9 +39,8 @@ use openmls_traits::types::SignatureScheme;
 use crate::identity::ChatIdentity;
 
 /// The one ciphersuite both stacks pin (NFR-001); its signature scheme is
-/// Ed25519, which is what lets the wire identity key double as the leaf
-/// signature key (ADR-002).
-pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+/// ML-DSA-87 for both the leaf and its independent wire certificate.
+pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87;
 
 /// GroupContext application extension carrying the creator-signed genesis
 /// assertion (REQ-016). Every leaf must advertise this type in its
@@ -109,7 +108,7 @@ pub const DS_MLS_PAIRGRANT: &str = "cbcl-mls-pairgrant/v1";
 pub fn genesis_capabilities() -> openmls::prelude::Capabilities {
     openmls::prelude::Capabilities::new(
         None,
-        None,
+        Some(&[CIPHERSUITE]),
         // LastResort is advertised because a last-resort KeyPackage CARRIES that
         // extension, and `KeyPackageIn::validate` rejects a package using an
         // extension its own leaf does not advertise (`UnsupportedExtension`).
@@ -120,7 +119,7 @@ pub fn genesis_capabilities() -> openmls::prelude::Capabilities {
             openmls::prelude::ExtensionType::LastResort,
         ]),
         None,
-        None,
+        Some(&[openmls::prelude::CredentialType::Basic]),
     )
 }
 
@@ -155,77 +154,104 @@ impl MlsError {
     }
 }
 
-/// The agent's MLS identity: the wire Ed25519 key as leaf signer (REQ-007)
-/// plus the BasicCredential carrying the canonical handle (with `@`).
+const BINDING_LABEL: &[u8] = b"cbcl-mls-leaf/ml-dsa-87/v1";
+
+fn binding_input(handle: &[u8], leaf: &[u8]) -> Vec<u8> {
+    let mut input = BINDING_LABEL.to_vec();
+    pins::lp(&mut input, handle);
+    pins::lp(&mut input, leaf);
+    input
+}
+
+/// Match the browser credential. Check the signed handle against the actual
+/// OpenMLS leaf before using the wire public key for pins or authorisation.
+fn bound_key(credential: &openmls::prelude::Credential, leaf: &[u8]) -> Result<Vec<u8>, MlsError> {
+    let invalid = || MlsError::Rejected("invalid MLS leaf binding".into());
+    let basic = BasicCredential::try_from(credential.clone()).map_err(|_| invalid())?;
+    let bytes = basic
+        .identity()
+        .strip_prefix(BINDING_LABEL)
+        .ok_or_else(invalid)?;
+    let (wire, rest) = bytes.split_at_checked(2592).ok_or_else(invalid)?;
+    let (signature, handle) = rest.split_at_checked(4627).ok_or_else(invalid)?;
+    if leaf.len() != 2592
+        || !crate::mldsa::verify(
+            wire.try_into().map_err(|_| invalid())?,
+            &binding_input(handle, leaf),
+            signature,
+        )
+    {
+        return Err(invalid());
+    }
+    Ok(wire.to_vec())
+}
+
 pub struct MlsIdentity {
     pub signer: SignatureKeyPair,
+    wire: SignatureKeyPair,
     pub credential: CredentialWithKey,
     pub handle: String,
 }
 
 impl MlsIdentity {
-    /// Bind the MLS leaf to the wire identity: the leaf signature key IS the
-    /// wire Ed25519 key — not a freshly generated one (REQ-007, ADR-002).
     pub fn from_wire_identity(identity: &ChatIdentity, handle: &str) -> Self {
-        let signer = SignatureKeyPair::from_raw(
-            SignatureScheme::ED25519,
-            identity.signing_seed().to_vec(),
-            identity.verifying_key_bytes().to_vec(),
-        );
+        Self::certified(identity, handle, &ChatIdentity::from_seed(rand::random()))
+    }
+
+    fn certified(identity: &ChatIdentity, handle: &str, leaf: &ChatIdentity) -> Self {
+        use openmls_traits::signatures::Signer as _;
+        let keypair = |id: &ChatIdentity| {
+            SignatureKeyPair::from_raw(
+                SignatureScheme::MLDSA87,
+                id.signing_seed().to_vec(),
+                id.verifying_key_bytes().to_vec(),
+            )
+        };
+        let signer = keypair(leaf);
+        let wire = keypair(identity);
+        let sig = wire
+            .sign(&binding_input(handle.as_bytes(), signer.public()))
+            .expect("valid ML-DSA-87 wire key");
         let credential = CredentialWithKey {
-            credential: BasicCredential::new(handle.as_bytes().to_vec()).into(),
+            credential: BasicCredential::new(
+                [BINDING_LABEL, wire.public(), &sig, handle.as_bytes()].concat(),
+            )
+            .into(),
             signature_key: signer.public().into(),
         };
         Self {
             signer,
+            wire,
             credential,
             handle: handle.to_string(),
         }
     }
 
-    /// The raw 32-byte Ed25519 leaf/wire public key.
     pub fn public_key(&self) -> &[u8] {
-        self.signer.public()
+        self.wire.public()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// TEST-007 (REQ-007): the MLS leaf credential signature key equals the
-    /// wire identity's Ed25519 public key — byte for byte.
     #[test]
-    fn leaf_signature_key_is_the_wire_identity_key() {
-        let wire = ChatIdentity::from_seed([42u8; 32]);
+    fn leaf_binding_requires_the_certified_leaf_and_wire_identity() {
+        let wire = ChatIdentity::from_seed([42; 32]);
         let mls = MlsIdentity::from_wire_identity(&wire, "@aria");
-        assert_eq!(mls.public_key(), wire.verifying_key_bytes().as_slice());
+        let cred = &mls.credential.credential;
+        assert_eq!(group::credential_handle(cred).unwrap(), "@aria");
         assert_eq!(
-            mls.credential.signature_key.as_slice(),
-            wire.verifying_key_bytes().as_slice()
+            bound_key(cred, mls.signer.public()).unwrap(),
+            wire.verifying_key_bytes()
         );
-    }
-
-    /// The credential identity is the canonical handle bytes (with `@`).
-    #[test]
-    fn credential_identity_is_the_handle() {
-        let wire = ChatIdentity::from_seed([7u8; 32]);
-        let mls = MlsIdentity::from_wire_identity(&wire, "@aria");
-        let basic = BasicCredential::try_from(mls.credential.credential.clone()).expect("basic");
-        assert_eq!(basic.identity(), b"@aria");
-    }
-
-    /// The bound signer produces signatures the wire verifying key accepts —
-    /// same primitive, same key, two domains (OQ-001 keeps them disjoint).
-    #[test]
-    fn bound_signer_signs_under_the_wire_key() {
-        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-        use openmls_traits::signatures::Signer as _;
-        let wire = ChatIdentity::from_seed([9u8; 32]);
-        let mls = MlsIdentity::from_wire_identity(&wire, "@aria");
-        let sig = mls.signer.sign(b"payload").expect("sign");
-        let vk = VerifyingKey::from_bytes(&wire.verifying_key_bytes()).expect("vk");
-        let sig = Signature::from_slice(&sig).expect("sig");
-        assert!(vk.verify(b"payload", &sig).is_ok());
+        assert!(bound_key(cred, wire.verifying_key_bytes().as_slice()).is_err());
+        assert!(
+            bound_key(
+                &BasicCredential::new(b"@aria".to_vec()).into(),
+                mls.signer.public()
+            )
+            .is_err()
+        );
     }
 }

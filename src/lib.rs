@@ -25,3 +25,4 @@ pub mod shill;
 pub mod signed_frame;
 pub mod signed_transport;
 pub mod update;
+pub mod mldsa;

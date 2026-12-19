@@ -1,7 +1,7 @@
 //! Per-connection signing for the SPEC-012 signed-member wire (slice-6 6b).
 //!
 //! The Rust peer of what the chat browser client does and what the LFE hub
-//! verifies (`cbcl-frame-verify`): each outbound frame is Ed25519-signed over the
+//! verifies (`cbcl-frame-verify`): each outbound frame is ML-DSA-87-signed over the
 //! domain-separated envelope (`signed_frame::envelope`) and framed as
 //! `len ‖ seq ‖ payload ‖ sig`. The hub issues a `conn_nonce` bootstrap on
 //! connect; we capture it and fold it (plus a per-connection monotonic `seq`)
@@ -140,7 +140,7 @@ pub fn chat_audience(payload: &[u8]) -> Option<Vec<u8>> {
 /// `(lang cbcl-router (tell @router "hello" ...))`):
 /// `(hello @router :from @<agent-id> :key "<pubkey-b64>" :dialects (...))`.
 /// `cbcl-hello:fields` reads `:from` as the agent-id, `:key` as the advertised
-/// Ed25519 key, and `:dialects` as the advertised set.
+/// ML-DSA-87 key, and `:dialects` as the advertised set.
 pub fn build_router_hello(agent_id: &str, pubkey_b64: &str, dialects: &[String]) -> String {
     let dl = dialects
         .iter()
@@ -200,12 +200,12 @@ mod tests {
         assert_eq!(a.session_id(), s0);
     }
     use crate::signed_frame::decode_frame;
-    use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+    use crate::mldsa::{Detached as Signature, SigningKey, VerifyingKey};
 
-    struct DalekSigner(SigningKey);
-    impl FrameSigner for DalekSigner {
-        fn sign(&self, payload: &[u8]) -> [u8; 64] {
-            self.0.sign(payload).to_bytes()
+    struct TestSigner(SigningKey);
+    impl FrameSigner for TestSigner {
+        fn sign(&self, payload: &[u8]) -> [u8; 4627] {
+            crate::mldsa::sign(&self.0,payload)
         }
     }
 
@@ -228,9 +228,9 @@ mod tests {
     /// it. seq advances per frame.
     #[test]
     fn signed_frame_verifies_as_the_hub_would() {
-        let sk = SigningKey::from_bytes(&[5u8; 32]);
-        let vk: VerifyingKey = sk.verifying_key();
-        let signer = DalekSigner(sk);
+        let sk = crate::mldsa::from_seed(&[5u8; 32]);
+        let vk: VerifyingKey = VerifyingKey::from_bytes(&crate::mldsa::public(&sk)).unwrap();
+        let signer = TestSigner(sk);
         let mut conn = SignedConn::new(b"cbcl-router".to_vec(), vec![7u8; 16]);
 
         let payload = b"(hello @router :from @agent-x :key \"k\" :dialects (demo))";
@@ -242,7 +242,7 @@ mod tests {
         // the hub rebuilds the envelope from (hub_id, audience=recipient, seq,
         // conn_nonce, payload) and verifies the sig against the advertised key
         let env = envelope(b"cbcl-router", ROUTER_AUDIENCE, seq, &[7u8; 16], payload);
-        let sig = Signature::from_bytes(sig.try_into().expect("64"));
+        let sig = Signature::from_slice(sig).unwrap();
         assert!(
             vk.verify(&env, &sig).is_ok(),
             "hub must accept the signed frame"

@@ -101,3 +101,20 @@ Source builds require Rust 1.85 or later and a C compiler for `ring`.
 Related implementations are [cbcl-rs](https://git.anuna.io/anuna-research/cbcl-rs), [cbcl](https://git.anuna.io/anuna-research/cbcl),
 and [cbcl-chat](https://git.anuna.io/anuna-research/cbcl-chat).
 Their roles and compatibility constraints are described in [Related projects](docs/explanation/about-hark.md#related-projects).
+
+### Post-quantum identity and MLS migration
+
+This branch requires a matching bus. Signed client frames use ML-DSA-87.
+OpenMLS uses suite 0x0022 with ML-KEM-1024, AES-256-GCM, SHA-384 and
+ML-DSA-87. Each wire identity certifies a separate MLS signing key using
+the browser's leaf binding format. Hub delivery receipts remain 64 bytes.
+
+Hark creates new per-handle and router keys with the `.ml-dsa-87.key`
+suffix. Back up the old identity directory before switching. Re-enrol
+handles, verify new pins out of band and recreate encrypted groups. Use
+a fresh state directory for the new deployment. Existing trust pins
+and MLS groups cannot be converted by renaming files.
+
+CBCL core and parser use v0.3.1. Object operations retain the bus's v0.2
+runtime for compatible self-addressed dialects. Pairing still uses
+classical SPAKE2 and transport security depends on TLS configuration.

@@ -21,7 +21,7 @@ use std::collections::HashMap;
 
 use hark::mls_ds::pull::{PullAction, PullDriver};
 use hark::mls_ds::task::record_payload;
-use hark::mls_ds::wire::{pk32, DsInbound, DsWire};
+use hark::mls_ds::wire::{decode_public_key, DsInbound, DsWire};
 use hark::mls_ds::{ClientLog, Verdict};
 
 const H0: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
@@ -46,7 +46,7 @@ fn genesis_get_binds_and_pins_anchor_plus_ds_key() {
     match w.inbound(&v["genesis_response"]).expect("hub response binds hark's request hash") {
         DsInbound::GenesisAnchor { anchor, ds_vk } => {
             assert_eq!(anchor, v["anchor"]);
-            assert_eq!(ds_vk, pk32(&v["ds_pubkey_hex"]).unwrap());
+            assert_eq!(*ds_vk, decode_public_key(&v["ds_pubkey_hex"]).unwrap());
         }
         other => panic!("expected GenesisAnchor, got {other:?}"),
     }
@@ -55,7 +55,7 @@ fn genesis_get_binds_and_pins_anchor_plus_ds_key() {
 #[test]
 fn hub_record_admits_through_the_real_driver_and_yields_the_payload() {
     let v = fixture();
-    let ds_vk = pk32(&v["ds_pubkey_hex"]).unwrap();
+    let ds_vk = decode_public_key(&v["ds_pubkey_hex"]).unwrap();
 
     let mut w = DsWire::new("room-alpha");
     let req = w.next_record_request(0).expect("request recognised");
@@ -91,7 +91,7 @@ fn a_forged_hub_record_is_rejected_by_the_pinned_key() {
         other => panic!("expected Record, got {other:?}"),
     };
     // A different pinned key (ds-key substitution) must reject the same record.
-    let wrong = [7u8; 32];
+    let wrong = [7u8; 2592];
     let mut driver =
         PullDriver::new(ClientLog { cursor: 0, cursor_hash: H0.into() }, Some(v["anchor"].clone()));
     driver.next_pull();

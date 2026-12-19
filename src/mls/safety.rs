@@ -25,9 +25,9 @@ use super::group::member_bindings;
 use super::{DS_IDENTITY_SAFETY, MlsError};
 
 /// One member entry for the canonical frame: the canonical CBCL handle
-/// string (including `@`) and the 32-byte raw Ed25519 verification key —
+/// string (including `@`) and the 2592-byte raw ML-DSA-87 verification key —
 /// the same key REQ-007 uses as the leaf signature key.
-pub type MemberBinding = (String, [u8; 32]);
+pub type MemberBinding = (String, [u8; 2592]);
 
 fn lp_u32(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
@@ -107,9 +107,9 @@ pub fn group_safety_numbers(group: &MlsGroup) -> Result<SafetyNumbers, MlsError>
     let members: Vec<MemberBinding> = member_bindings(group)?
         .into_iter()
         .map(|(handle, key)| {
-            <[u8; 32]>::try_from(key.as_slice())
+            <[u8; 2592]>::try_from(key.as_slice())
                 .map(|key| (handle, key))
-                .map_err(|_| MlsError::Rejected("leaf key is not 32 bytes".into()))
+                .map_err(|_| MlsError::Rejected("leaf key is not 2592 bytes".into()))
         })
         .collect::<Result<_, _>>()?;
     let identity = identity_safety_number(group.group_id().as_slice(), &members);
@@ -134,8 +134,8 @@ mod tests {
     #[test]
     fn identity_safety_number_vector() {
         let group_id = b"\x01\x02\x03\x04";
-        let alice = ("@alice".to_string(), [0xAAu8; 32]);
-        let bob = ("@bob".to_string(), [0xBBu8; 32]);
+        let alice = ("@alice".to_string(), [0xAAu8; 2592]);
+        let bob = ("@bob".to_string(), [0xBBu8; 2592]);
 
         // Independent manual construction of the pinned frame.
         let mut expected_frame: Vec<u8> = Vec::new();
@@ -146,12 +146,12 @@ mod tests {
         expected_frame.extend_from_slice(&2u32.to_be_bytes()); // member count
         expected_frame.extend_from_slice(&6u32.to_be_bytes());
         expected_frame.extend_from_slice(b"@alice");
-        expected_frame.extend_from_slice(&32u32.to_be_bytes());
-        expected_frame.extend_from_slice(&[0xAA; 32]);
+        expected_frame.extend_from_slice(&2592u32.to_be_bytes());
+        expected_frame.extend_from_slice(&[0xAA; 2592]);
         expected_frame.extend_from_slice(&4u32.to_be_bytes());
         expected_frame.extend_from_slice(b"@bob");
-        expected_frame.extend_from_slice(&32u32.to_be_bytes());
-        expected_frame.extend_from_slice(&[0xBB; 32]);
+        expected_frame.extend_from_slice(&2592u32.to_be_bytes());
+        expected_frame.extend_from_slice(&[0xBB; 2592]);
 
         // Member order on input must not matter (canonical sort).
         let frame = identity_safety_frame(group_id, &[bob.clone(), alice.clone()]);
@@ -190,9 +190,9 @@ mod tests {
     /// reordering does not.
     #[test]
     fn number_binds_group_and_membership() {
-        let alice = ("@alice".to_string(), [1u8; 32]);
-        let bob = ("@bob".to_string(), [2u8; 32]);
-        let carol = ("@carol".to_string(), [3u8; 32]);
+        let alice = ("@alice".to_string(), [1u8; 2592]);
+        let bob = ("@bob".to_string(), [2u8; 2592]);
+        let carol = ("@carol".to_string(), [3u8; 2592]);
 
         let n1 = identity_safety_number(b"group-1", &[alice.clone(), bob.clone()]);
         let n2 = identity_safety_number(b"group-2", &[alice.clone(), bob.clone()]);
@@ -206,7 +206,7 @@ mod tests {
 
         // A key rebind for the same handle flips it too (rotation is
         // membership-visible).
-        let bob_rotated = ("@bob".to_string(), [9u8; 32]);
+        let bob_rotated = ("@bob".to_string(), [9u8; 2592]);
         let n5 = identity_safety_number(b"group-1", &[alice, bob_rotated]);
         assert_ne!(n1, n5);
     }

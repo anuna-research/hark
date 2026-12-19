@@ -11,7 +11,7 @@
 //!
 //!   cargo test --test mls_ds_interop -- --nocapture
 
-use hark::mls_ds::protocol::{DomainTuple, Ed25519Keypair};
+use hark::mls_ds::protocol::{DomainTuple, MlDsa87Keypair};
 use cbcl_core::sexpr::{Atom, SExpr};
 use hark::mls_ds::pull::{PullAction, PullDriver};
 use hark::mls_ds::{record_hash, ClientLog, RecordResponse, Verdict};
@@ -29,7 +29,7 @@ fn log_record(seq: i64, prev: &str) -> SExpr {
 
 /// A minimal Delivery Service: a DS key + a signed, hash-linked record chain, served by pull.
 struct MockDs {
-    ds: Ed25519Keypair,
+    ds: MlDsa87Keypair,
     chain: Vec<RecordResponse>,
 }
 
@@ -37,7 +37,7 @@ impl MockDs {
     fn new(seed: [u8; 8], len: i64, genesis_hash: &str) -> Self {
         let mut full = [0u8; 32];
         full[..8].copy_from_slice(&seed);
-        let ds = Ed25519Keypair::from_seed(&full);
+        let ds = MlDsa87Keypair::from_seed(&full);
         let mut chain = Vec::new();
         let mut prev = genesis_hash.to_string();
         for seq in 1..=len {
@@ -61,7 +61,7 @@ impl MockDs {
         self.chain.get(after_seq as usize)
     }
 
-    fn ds_key(&self) -> [u8; 32] {
+    fn ds_key(&self) -> [u8; 2592] {
         self.ds.public_bytes()
     }
 }
@@ -123,9 +123,9 @@ fn hx<const N: usize>(s: &str) -> [u8; N] {
 #[test]
 fn client_pull_loop_consumes_lfe_hub_chain() {
     let raw = include_str!("fixtures/ds_sign_chain.txt");
-    let mut ds_pubkey = [0u8; 32];
+    let mut ds_pubkey = [0u8; 2592];
     let mut h0 = String::new();
-    let mut recs: Vec<(i64, String, String, [u8; 64])> = vec![];
+    let mut recs: Vec<(i64, String, String, [u8; 4627])> = vec![];
     for line in raw.lines() {
         let line = line.trim();
         if line.starts_with('#') || line.is_empty() {
@@ -133,11 +133,11 @@ fn client_pull_loop_consumes_lfe_hub_chain() {
         }
         let (k, v) = line.split_once(' ').unwrap();
         match k {
-            "ds_pubkey_hex" => ds_pubkey = hx::<32>(v.trim()),
+            "ds_pubkey_hex" => ds_pubkey = hx::<2592>(v.trim()),
             "h0" => h0 = v.trim().to_string(),
             "rec" => {
                 let f: Vec<&str> = v.split_whitespace().collect();
-                recs.push((f[0].parse().unwrap(), f[1].to_string(), f[2].to_string(), hx::<64>(f[3])));
+                recs.push((f[0].parse().unwrap(), f[1].to_string(), f[2].to_string(), hx::<4627>(f[3])));
             }
             _ => {}
         }
@@ -177,7 +177,7 @@ fn client_pull_loop_consumes_lfe_hub_chain() {
         seq: *seq,
         prev_hash: prev.clone(),
         record_hash: rh.clone(),
-        record_signature: [0u8; 64],
+        record_signature: [0u8; 4627],
         log_record: log_record(*seq, prev),
         genesis_ref: "sha256:anchor".into(),    };
     assert!(matches!(d2.on_record(&ds_pubkey, &forged), Verdict::Violation(_)), "forged sig -> ds-equivocation");

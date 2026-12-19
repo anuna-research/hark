@@ -5,18 +5,18 @@
 //! signed hello, then a signed `(meta (query (list)))`, and confirm the hub
 //! accepts both (a reply comes back, not a `bad-signature` error).
 
-use ed25519_dalek::{Signer, SigningKey};
+use hark::mldsa::SigningKey;
 use futures_util::{SinkExt, StreamExt};
 use hark::chat_frame::FrameSigner;
 use hark::signed_transport::{SignedConn, build_router_hello, parse_conn_bootstrap};
 use std::time::Duration;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 
-/// A FrameSigner backed by ed25519-dalek (the agent's identity key).
+/// A FrameSigner backed by ml-dsa (the agent's identity key).
 struct Key(SigningKey);
 impl FrameSigner for Key {
-    fn sign(&self, payload: &[u8]) -> [u8; 64] {
-        self.0.sign(payload).to_bytes()
+    fn sign(&self, payload: &[u8]) -> [u8; 4627] {
+        hark::mldsa::sign(&self.0,payload)
     }
 }
 
@@ -72,13 +72,11 @@ async fn signed_hello_and_query_accepted_by_live_router() {
         .unwrap_or_else(|| panic!("not a conn-nonce bootstrap: {boot_text}"));
 
     // 2. our signing identity + per-connection signer.
-    let key = Key(SigningKey::from_bytes(&[3u8; 32]));
+    let key = Key(hark::mldsa::from_seed(&[3u8; 32]));
     let pub_b64 = {
         use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
         B64.encode(
-            SigningKey::from_bytes(&[3u8; 32])
-                .verifying_key()
-                .to_bytes(),
+            hark::mldsa::public(&hark::mldsa::from_seed(&[3u8; 32])),
         )
     };
     let mut conn = SignedConn::from_bootstrap(&boot);
@@ -139,13 +137,11 @@ async fn signed_chat_hello_accepted_by_live_hub() {
     let boot = parse_conn_bootstrap(&boot_text)
         .unwrap_or_else(|| panic!("not a conn-nonce bootstrap: {boot_text}"));
 
-    let key = Key(SigningKey::from_bytes(&[4u8; 32]));
+    let key = Key(hark::mldsa::from_seed(&[4u8; 32]));
     let pub_b64 = {
         use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
         B64.encode(
-            SigningKey::from_bytes(&[4u8; 32])
-                .verifying_key()
-                .to_bytes(),
+            hark::mldsa::public(&hark::mldsa::from_seed(&[4u8; 32])),
         )
     };
     let mut conn = SignedConn::from_bootstrap(&boot);

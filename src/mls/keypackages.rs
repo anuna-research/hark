@@ -29,7 +29,7 @@ use super::{MlsError, MlsIdentity, genesis_capabilities};
 
 /// Directory input bound (REQ-015): a serialized KeyPackage at this suite is
 /// a few hundred bytes; anything past this is malformed or hostile.
-pub const MAX_KEYPACKAGE_BYTES: usize = 4096;
+pub const MAX_KEYPACKAGE_BYTES: usize = 32768;
 
 /// Last-resort lifetime (REQ-022): short, so a drained pool's exposure is
 /// bounded by the primitive. Seven days.
@@ -277,7 +277,7 @@ mod tests {
             let kp = validate_key_package_bytes(&provider, &pkg.bytes).unwrap();
             assert_eq!(
                 kp.leaf_node().signature_key().as_slice(),
-                identity.public_key(),
+                identity.signer.public(),
                 "leaf key must be the wire identity key (REQ-007)"
             );
         }

@@ -41,7 +41,7 @@ pub struct CreatedRouterAgent {
 pub enum RouterError {
     /// The WebSocket upgrade was refused with HTTP 401/403 — e.g. a proxy in
     /// front of `/agent/v1`. The hub itself has no connection auth (identity is
-    /// per-frame Ed25519), so this never originates from the hub.
+    /// per-frame ML-DSA-87), so this never originates from the hub.
     #[error("router WebSocket upgrade refused (HTTP 401/403)")]
     AuthRejected,
     #[error("router connection failed: {0}")]
@@ -65,7 +65,7 @@ pub async fn create_router_agent(
 
     // SPEC-012 signed-member connect: the hub issues a conn-nonce bootstrap as
     // its first frame; capture it into a per-connection signer, then send a
-    // per-frame-signed hello advertising our Ed25519 key. Identity is the key —
+    // per-frame-signed hello advertising our ML-DSA-87 key. Identity is the key —
     // there is no bearer token.
     let mut conn = recv_bootstrap(&mut websocket).await?;
     let hello = build_router_hello(&router_agent_id, &identity.public_key_b64(), &dialects);
@@ -187,7 +187,7 @@ pub fn build_meta_query_list_frame() -> String {
 
 /// Connect to the router's `/agent/v1` WebSocket. SPEC-012 REQ-009: NO bearer /
 /// challenge-response connection auth — identity is established per-frame by
-/// Ed25519 signature (see the signed hello below). TLS (wss) secures the channel.
+/// ML-DSA-87 signature (see the signed hello below). TLS (wss) secures the channel.
 async fn connect(router: &ValidatedRouterConfig) -> Result<RouterWebSocket, RouterError> {
     connect_async(router.ws_url.as_str())
         .await
@@ -206,7 +206,7 @@ struct ReceiveLoopArgs {
     initial_dialects: Vec<String>,
     /// Per-connection signer (conn_nonce + hub_id + seq) for every outbound frame.
     conn: SignedConn,
-    /// The agent's Ed25519 identity key.
+    /// The agent's ML-DSA-87 identity key.
     identity: Arc<ChatIdentity>,
 }
 

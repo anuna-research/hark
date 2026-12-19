@@ -16,7 +16,7 @@
 //!   one-time init key intact.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use crate::mldsa::{Detached as Signature, VerifyingKey};
 use openmls::group::GroupId;
 use openmls::prelude::{
     BasicCredential, Credential, Extension, Extensions, KeyPackage, MlsGroup, MlsGroupCreateConfig,
@@ -85,7 +85,7 @@ pub fn genesis_signing_bytes(
     room: &str,
     creator_handle: &str,
     group_id: &[u8],
-    creator_key: &[u8; 32],
+    creator_key: &[u8; 2592],
 ) -> Vec<u8> {
     let mut out = Vec::new();
     lp(&mut out, DS_MLS_GENESIS.as_bytes());
@@ -146,10 +146,10 @@ impl PairingGrant {
     pub fn mint<S: FrameSigner>(
         signer: &S,
         signer_handle: &str,
-        signer_key: &[u8; 32],
+        signer_key: &[u8; 2592],
         room: &str,
         subject_handle: &str,
-        subject_key: &[u8; 32],
+        subject_key: &[u8; 2592],
         not_after_ms: u64,
     ) -> Self {
         let signed = super::pins::pairgrant_signing_bytes(
@@ -213,10 +213,10 @@ impl PairingGrant {
         // Exactly one leaf, because a handle on two leaves is a tree we do not
         // understand, and picking either would be choosing whose authority to
         // honour by iteration order.
-        let signer_key: [u8; 32] = B64
+        let signer_key: [u8; 2592] = B64
             .decode(&self.signer_key_b64)
             .ok()
-            .and_then(|k| <[u8; 32]>::try_from(k).ok())
+            .and_then(|k| <[u8; 2592]>::try_from(k).ok())
             .ok_or_else(|| MlsError::Rejected("pairing grant signer key is malformed".into()))?;
         let mut seats = group.members().filter(|m| {
             credential_handle(&m.credential)
@@ -225,7 +225,7 @@ impl PairingGrant {
         });
         match (seats.next(), seats.next()) {
             (Some(seat), None) => {
-                if seat.signature_key != signer_key {
+                if crate::mls::bound_key(&seat.credential,&seat.signature_key)? != signer_key {
                     return Err(MlsError::Rejected(format!(
                         "pairing grant refused: {} is a live leaf, but not with the key the grant \
                          signs under (SPEC-061 REQ-008)",
@@ -258,10 +258,10 @@ impl PairingGrant {
                 self.subject_handle
             )));
         }
-        let subject_key: [u8; 32] = B64
+        let subject_key: [u8; 2592] = B64
             .decode(&self.subject_key_b64)
             .ok()
-            .and_then(|k| <[u8; 32]>::try_from(k).ok())
+            .and_then(|k| <[u8; 2592]>::try_from(k).ok())
             .ok_or_else(|| MlsError::Rejected("pairing grant subject key is malformed".into()))?;
         if subject_key.as_slice() != joiner_key {
             return Err(MlsError::Rejected(format!(
@@ -283,7 +283,7 @@ impl PairingGrant {
             self.not_after_ms,
         );
         let vk = VerifyingKey::from_bytes(&signer_key)
-            .map_err(|_| MlsError::Rejected("pairing grant signer key is not a valid Ed25519 key".into()))?;
+            .map_err(|_| MlsError::Rejected("pairing grant signer key is not a valid ML-DSA-87 key".into()))?;
         let sig = Signature::from_slice(&sig)
             .map_err(|_| MlsError::Rejected("pairing grant signature is malformed".into()))?;
         vk.verify(&signed, &sig).map_err(|_| {
@@ -306,7 +306,7 @@ impl AdmissionGrant {
     pub fn mint<S: FrameSigner>(
         signer: &S,
         creator_handle: &str,
-        creator_key: &[u8; 32],
+        creator_key: &[u8; 2592],
         room: &str,
         token: &[u8],
         not_after_ms: u64,
@@ -332,7 +332,7 @@ impl AdmissionGrant {
         &self,
         room: &str,
         creator_handle: &str,
-        creator_key: &[u8; 32],
+        creator_key: &[u8; 2592],
         token: &[u8],
         now_ms: u64,
     ) -> Result<(), MlsError> {
@@ -368,7 +368,7 @@ impl AdmissionGrant {
             .map_err(|e| MlsError::Rejected(format!("grant signature: {e}")))?;
         let signed = super::pins::invite_signing_bytes(room, creator_key, &digest, self.not_after_ms);
         let vk = VerifyingKey::from_bytes(creator_key)
-            .map_err(|_| MlsError::Rejected("genesis creator key is not a valid Ed25519 key".into()))?;
+            .map_err(|_| MlsError::Rejected("genesis creator key is not a valid ML-DSA-87 key".into()))?;
         let sig = Signature::from_slice(&sig)
             .map_err(|_| MlsError::Rejected("admission grant signature is malformed".into()))?;
         vk.verify(&signed, &sig).map_err(|_| {
@@ -385,7 +385,7 @@ impl GenesisAssertion {
     pub fn mint<S: FrameSigner>(
         signer: &S,
         creator_handle: &str,
-        creator_key: &[u8; 32],
+        creator_key: &[u8; 2592],
         room: &str,
         group_id: &[u8],
     ) -> Self {
@@ -409,12 +409,12 @@ impl GenesisAssertion {
     }
 
     /// The creator key bytes.
-    pub fn creator_key(&self) -> Result<[u8; 32], MlsError> {
+    pub fn creator_key(&self) -> Result<[u8; 2592], MlsError> {
         let bytes = B64
             .decode(&self.creator_key_b64)
             .map_err(|e| MlsError::Rejected(format!("genesis creator key: {e}")))?;
-        <[u8; 32]>::try_from(bytes.as_slice())
-            .map_err(|_| MlsError::Rejected("genesis creator key is not 32 bytes".into()))
+        <[u8; 2592]>::try_from(bytes.as_slice())
+            .map_err(|_| MlsError::Rejected("genesis creator key is not 2592 bytes".into()))
     }
 
     /// Verify the self-signature and the (room, group) binding, then grade
@@ -517,7 +517,7 @@ pub fn member_bindings(group: &MlsGroup) -> Result<Vec<(String, Vec<u8>)>, MlsEr
         .members()
         .map(|m| {
             let handle = credential_handle(&m.credential)?;
-            Ok((handle, m.signature_key))
+            Ok((handle, crate::mls::bound_key(&m.credential,&m.signature_key)?))
         })
         .collect()
 }
@@ -526,7 +526,8 @@ pub fn member_bindings(group: &MlsGroup) -> Result<Vec<(String, Vec<u8>)>, MlsEr
 pub fn credential_handle(credential: &Credential) -> Result<String, MlsError> {
     let basic = BasicCredential::try_from(credential.clone())
         .map_err(|e| MlsError::Rejected(format!("non-basic credential: {e:?}")))?;
-    String::from_utf8(basic.identity().to_vec())
+    let bytes=basic.identity().strip_prefix(super::BINDING_LABEL).and_then(|v|v.get(2592+4627..)).ok_or_else(|| MlsError::Rejected("missing MLS binding".into()))?;
+    String::from_utf8(bytes.to_vec())
         .map_err(|_| MlsError::Rejected("credential identity is not utf-8".into()))
 }
 
@@ -546,8 +547,8 @@ pub fn create_group(
     room: &str,
 ) -> Result<(MlsGroup, GenesisAssertion), MlsError> {
     let group_id_bytes: [u8; 32] = rand::random();
-    let creator_key = <[u8; 32]>::try_from(identity.public_key())
-        .map_err(|_| MlsError::Rejected("identity key is not 32 bytes".into()))?;
+    let creator_key = <[u8; 2592]>::try_from(identity.public_key())
+        .map_err(|_| MlsError::Rejected("identity key is not 2592 bytes".into()))?;
     let genesis = GenesisAssertion {
         room: room.to_string(),
         creator_handle: identity.handle.clone(),
@@ -560,7 +561,7 @@ pub fn create_group(
     let signature = {
         use openmls_traits::signatures::Signer as _;
         identity
-            .signer
+            .wire
             .sign(&signed)
             .map_err(MlsError::stack("sign genesis"))?
     };
@@ -647,7 +648,7 @@ pub fn verify_add_target(
              (REQ-008/REQ-011: pin from the target's own signed frames first)"
         ))
     })?;
-    if kp.leaf_node().signature_key().as_slice() != pin.key {
+    if crate::mls::bound_key(kp.leaf_node().credential(),kp.leaf_node().signature_key().as_slice())? != pin.key {
         return Err(MlsError::Rejected(format!(
             "key package leaf key for {target_handle} does not equal the pinned wire key"
         )));
@@ -1061,7 +1062,7 @@ pub fn join_from_welcome(
 
     // Collect first-contact handles (pin TOFU after the join succeeds).
     let mut first_contact = Vec::new();
-    let mut tofu_pins: Vec<(String, [u8; 32])> = Vec::new();
+    let mut tofu_pins: Vec<(String, [u8; 2592])> = Vec::new();
     for member in staged.members() {
         let handle = match credential_handle(&member.credential) {
             Ok(h) => h,
@@ -1071,7 +1072,7 @@ pub fn join_from_welcome(
             }
         };
         if pins.pinned(&handle).is_none() {
-            if let Ok(key) = <[u8; 32]>::try_from(member.signature_key.as_slice()) {
+            if let Ok(key) = <[u8; 2592]>::try_from(crate::mls::bound_key(&member.credential,&member.signature_key)?.as_slice()) {
                 first_contact.push(handle.clone());
                 tofu_pins.push((handle, key));
             }
@@ -1119,14 +1120,14 @@ fn validate_staged_welcome(
     for member in staged.members() {
         let handle = credential_handle(&member.credential)?;
         if let Some(pin) = pins.pinned(&handle) {
-            if member.signature_key != pin.key {
+            if crate::mls::bound_key(&member.credential,&member.signature_key)? != pin.key {
                 return Err(MlsError::Rejected(format!(
                     "welcome tree leaf for {handle} does not match the pinned wire key \
                      (REQ-012d hard reject)"
                 )));
             }
         }
-        bindings.push((handle, member.signature_key.clone()));
+        bindings.push((handle, crate::mls::bound_key(&member.credential,&member.signature_key)?.clone()));
     }
 
     // (b) Authorised committer: the Welcome's sender must be the elected
@@ -1144,7 +1145,7 @@ fn validate_staged_welcome(
         .welcome_sender()
         .map_err(MlsError::stack("welcome sender"))?;
     let sender_handle = credential_handle(sender.credential())?;
-    let sender_key = sender.signature_key().as_slice().to_vec();
+    let sender_key = crate::mls::bound_key(sender.credential(),sender.signature_key().as_slice())?;
     let pre_add: Vec<(String, Vec<u8>)> = bindings
         .iter()
         .filter(|(handle, _)| handle != joiner_handle)
@@ -1213,7 +1214,7 @@ mod tests {
     }
 
     fn pin_each_other(parties: &mut [&mut Party]) {
-        let keys: Vec<(String, [u8; 32])> = parties
+        let keys: Vec<(String, [u8; 2592])> = parties
             .iter()
             .map(|p| (p.identity.handle.clone(), p.wire.verifying_key_bytes()))
             .collect();
@@ -1282,15 +1283,14 @@ mod tests {
             .ciphersuite(CIPHERSUITE)
             .with_group_context_extensions(extensions)
             .build(); // note: NO genesis capability — the §10 brick shape
-        let doomed = MlsGroup::new(
+        let rejected = MlsGroup::new(
             &omitted.provider,
             &omitted.identity.signer,
             &config,
             omitted.identity.credential.clone(),
         )
-        .expect("openmls accepts the doomed creator (the trap K-2 closes)");
-        let err = assert_creator_capability(&doomed).unwrap_err();
-        assert!(matches!(err, MlsError::Rejected(_)));
+;
+        assert!(rejected.is_err(), "OpenMLS must refuse the unsupported extension");
 
         // And the supported path always passes the guard.
         let ok = party("k2ok", 29, "@alice");
