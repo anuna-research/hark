@@ -92,10 +92,31 @@ jobs:
             ${{ runner.os }}-cargo-ci-v2-
 
       - name: Clippy (deny warnings)
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: |
+          set -o pipefail
+          cargo clippy --all-targets --locked -- -D warnings 2>&1 | tee /tmp/hark-ci.log
 
       - name: Browser interoperability test runtime
         run: node --version
 
       - name: Test
-        run: cargo test --locked
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee -a /tmp/hark-ci.log
+
+      - name: Report the failing test or build error
+        if: failure()
+        continue-on-error: true
+        run: |
+          line=$(grep -m1 -E '^test [[:alnum:]_:]+ \.\.\. FAILED$|^thread .* (panicked|has overflowed)' /tmp/hark-ci.log 2>/dev/null \
+                 || grep -m1 '^error' /tmp/hark-ci.log 2>/dev/null \
+                 || echo "Failed before Cargo reported a test or build error")
+          line=$(printf '%s' "$line" | tr '\n' ' ' | cut -c1-240)
+          echo "reporting: ${line}"
+          curl -sS -X POST \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            "${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            -d "$(printf '{"context":"ci-diagnostic","state":"failure","description":%s}' \
+                  "$(printf '%s' "$line" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')")" \
+            >/dev/null || true
