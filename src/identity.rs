@@ -1,27 +1,23 @@
 //! The agent's cbcl-chat signing identity (IMPL-003 Phase 2; SPEC-001 CON-006).
 //!
-//! A persisted Ed25519 keypair — the agent's cryptographic identity on
+//! A persisted ML-DSA-87 keypair — the agent's cryptographic identity on
 //! `/chat/v1`. The hub enrols the public key against the agent's handle on the
 //! first signed `hello` (TOFU) and thereafter requires the same key, so the
 //! signer here is *who the agent is* on the wire.
 //!
-//! This is the one piece of cryptography V1 ships, and it is deliberately
-//! standard: RFC 8032 Ed25519 via the audited `ed25519-dalek`, the same
-//! primitive the cbcl-chat browser client uses (WebCrypto) and the hub verifies
-//! (libsodium). It implements [`crate::chat_frame::FrameSigner`], so it plugs
-//! into the frame codec at the single crypto seam and nothing else in the
-//! transport touches keys.
+//! FIPS 204 ML-DSA-87 via RustCrypto. The signing input is the same
+//! domain-separated envelope used by the browser and the hub.
 
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use crate::mldsa::SigningKey;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use ed25519_dalek::{Signer, SigningKey};
 
 use crate::chat_frame::{FrameSigner, SIG_LEN};
 
-/// The agent's Ed25519 signing identity for cbcl-chat.
+/// The agent's ML-DSA-87 signing identity for cbcl-chat.
 pub struct ChatIdentity {
     signing: SigningKey,
 }
@@ -34,20 +30,26 @@ impl ChatIdentity {
     /// read failure: any error other than `NotFound` propagates unchanged, and a
     /// wrong-sized file is a hard error rather than a silent overwrite.
     pub fn load_or_create(path: &Path) -> std::io::Result<Self> {
+        match Self::load(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::create(path),
+            result => result,
+        }
+    }
+
+    fn load(path: &Path) -> std::io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => {
                 let seed = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
                     std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         format!(
-                            "identity file {} is not a 32-byte Ed25519 seed",
+                            "identity file {} is not a 32-byte ML-DSA-87 seed",
                             path.display()
                         ),
                     )
                 })?;
                 Ok(Self::from_seed(seed))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::create(path),
             // EACCES, EIO, a directory in the way, etc. — surface it. Treating
             // these as "missing" would rotate the agent's identity on a blip.
             Err(error) => Err(error),
@@ -55,56 +57,54 @@ impl ChatIdentity {
     }
 
     /// Generate a fresh seed and persist it atomically with `0600` on Unix.
-    /// `create_new` fails (rather than truncating) if the file appeared between
-    /// the read and now, so a concurrent creator can't have its key clobbered.
+    /// Concurrent creators read the winner only after the full seed is visible.
     fn create(path: &Path) -> std::io::Result<Self> {
         let seed: [u8; 32] = rand::random();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path)?;
+        let dir = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(&seed)?;
-        file.sync_all()?;
-        Ok(Self::from_seed(seed))
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(path) {
+            Ok(_) => Ok(Self::from_seed(seed)),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Self::load(path),
+            Err(e) => Err(e.error),
+        }
     }
 
     /// Build an identity directly from a 32-byte seed (tests, or a key supplied
     /// out of band).
     pub fn from_seed(seed: [u8; 32]) -> Self {
         Self {
-            signing: SigningKey::from_bytes(&seed),
+            signing: crate::mldsa::from_seed(&seed),
         }
     }
 
-    /// The raw 32-byte Ed25519 public key, base64 (standard) — the value for a
+    /// The raw 2592-byte ML-DSA-87 public key, base64 (standard) — the value for a
     /// `hello`'s `:key`, matching the browser's `pubB64`.
     pub fn public_key_b64(&self) -> String {
-        B64.encode(self.signing.verifying_key().to_bytes())
+        B64.encode(crate::mldsa::public(&self.signing))
     }
 
-    /// The raw 32-byte Ed25519 public key — the same key SPEC-013 REQ-007 uses
+    /// The raw 2592-byte ML-DSA-87 public key — the same key SPEC-013 REQ-007 uses
     /// as the MLS leaf signature key.
-    pub fn verifying_key_bytes(&self) -> [u8; 32] {
-        self.signing.verifying_key().to_bytes()
+    pub fn verifying_key_bytes(&self) -> [u8; 2592] {
+        crate::mldsa::public(&self.signing)
     }
 
     /// The 32-byte seed, exposed only inside the crate so the MLS module can
     /// build the leaf signer from the *same* identity key (SPEC-013 ADR-002).
     pub(crate) fn signing_seed(&self) -> [u8; 32] {
-        self.signing.to_bytes()
+        self.signing.seed()
     }
 }
 
 impl FrameSigner for ChatIdentity {
     fn sign(&self, payload: &[u8]) -> [u8; SIG_LEN] {
-        self.signing.sign(payload).to_bytes()
+        crate::mldsa::sign(&self.signing, payload)
     }
 }
 
@@ -112,12 +112,12 @@ impl FrameSigner for ChatIdentity {
 mod tests {
     use super::ChatIdentity;
     use crate::chat_frame::FrameSigner;
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    use crate::mldsa::{Detached as Signature, VerifyingKey};
 
     fn verifying_key(id: &ChatIdentity) -> VerifyingKey {
         use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
         let bytes = B64.decode(id.public_key_b64()).expect("valid base64");
-        VerifyingKey::from_bytes(&bytes.try_into().expect("32 bytes")).expect("valid key")
+        VerifyingKey::from_bytes(&bytes).expect("valid key")
     }
 
     #[test]
@@ -126,19 +126,43 @@ mod tests {
         let payload = b"(hello @research :from @aria :key \"...\")";
         let sig = id.sign(payload);
         let vk = verifying_key(&id);
-        assert!(vk.verify(payload, &Signature::from_bytes(&sig)).is_ok());
+        assert!(
+            vk.verify(payload, &Signature::from_slice(&sig).unwrap())
+                .is_ok()
+        );
         // A tampered payload must fail.
         assert!(
-            vk.verify(b"tampered", &Signature::from_bytes(&sig))
+            vk.verify(b"tampered", &Signature::from_slice(&sig).unwrap())
                 .is_err()
         );
     }
 
     #[test]
-    fn pubkey_is_32_bytes_base64() {
+    fn pubkey_is_2592_bytes_base64() {
         let id = ChatIdentity::from_seed([1u8; 32]);
         use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-        assert_eq!(B64.decode(id.public_key_b64()).unwrap().len(), 32);
+        assert_eq!(B64.decode(id.public_key_b64()).unwrap().len(), 2592);
+    }
+
+    #[test]
+    fn simultaneous_creators_share_the_published_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("router.key");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let tasks: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        ChatIdentity::load_or_create(&path)
+                            .unwrap()
+                            .public_key_b64()
+                    })
+                })
+                .collect();
+            let keys: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap()).collect();
+            assert!(keys.iter().all(|key| key == &keys[0]));
+        });
     }
 
     #[test]
@@ -149,7 +173,16 @@ mod tests {
         let a = ChatIdentity::load_or_create(&path).expect("create");
         let b = ChatIdentity::load_or_create(&path).expect("reload");
         assert_eq!(a.public_key_b64(), b.public_key_b64());
-        assert_eq!(a.sign(b"x"), b.sign(b"x"));
+        assert!(crate::mldsa::verify(
+            &a.verifying_key_bytes(),
+            b"x",
+            &b.sign(b"x")
+        ));
+        assert!(crate::mldsa::verify(
+            &b.verifying_key_bytes(),
+            b"x",
+            &a.sign(b"x")
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

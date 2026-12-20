@@ -20,7 +20,7 @@ auth_token = "shr_prod-agent.REPLACE_ME"
 # enrolled separately with the hub and signed by its own key under identity_dir).
 [chat]
 channel = "@general"
-# identity_dir defaults to <config-dir>/chat-keys; one <handle>.key per agent.
+# identity_dir defaults to <config-dir>/chat-keys; one <handle>.ml-dsa-87.key per agent.
 
 [agent]
 agent_id_prefix = "local-agent"
@@ -67,7 +67,7 @@ pub struct RouterConfig {
 pub struct ChatConfig {
     /// Default channel (`@name`) joined when `init` omits `--channel`.
     pub channel: Option<String>,
-    /// Directory holding one Ed25519 seed per wire handle (`<dir>/<handle>.key`).
+    /// Directory holding one ML-DSA-87 seed per wire handle (`<dir>/<handle>.ml-dsa-87.key`).
     /// Each agent process gets its own handle and its own key here.
     pub identity_dir: Option<String>,
     /// Δ: how long to collect claims before electing an answerer, in
@@ -298,7 +298,7 @@ impl AppConfig {
 
     pub fn validate_router(&self) -> Result<ValidatedRouterConfig, ConfigError> {
         // The router no longer uses a bearer token — identity is established per
-        // frame by Ed25519 signature (see signed_transport). A legacy
+        // frame by ML-DSA-87 signature (see signed_transport). A legacy
         // `[router].auth_token` in the config is accepted but ignored.
         let ws_url = self.validate_ws_url()?;
         Ok(ValidatedRouterConfig { ws_url })
@@ -307,7 +307,7 @@ impl AppConfig {
     /// Validate the chat transport: the shared hub URL, plus the chat-only
     /// extras with defaults applied (channel → `@general`, identity_dir →
     /// `<config-dir>/chat-keys`). Unlike the router, chat needs no auth token —
-    /// it authenticates per frame by Ed25519 signature.
+    /// it authenticates per frame by ML-DSA-87 signature.
     pub fn validate_chat(&self) -> Result<ValidatedChatConfig, ConfigError> {
         let ws_url = self.validate_ws_url()?;
         let channel = self
@@ -369,8 +369,8 @@ pub fn default_chat_identity_dir() -> Option<PathBuf> {
     Some(base_dirs.config_dir().join(COMMAND_NAME).join("chat-keys"))
 }
 
-/// Default router agent identity key: `<config-dir>/<command>/router-agent.key`.
-/// One stable Ed25519 key for the daemon's router connections (replaces the old
+/// Default router agent identity key: `<config-dir>/<command>/router-agent.ml-dsa-87.key`.
+/// One stable ML-DSA-87 key for the daemon's router connections (replaces the old
 /// `auth_token` bearer credential under SPEC-012). The hub TOFU-enrols it.
 pub fn default_router_identity_path() -> Option<PathBuf> {
     let base_dirs = BaseDirs::new()?;
@@ -378,7 +378,7 @@ pub fn default_router_identity_path() -> Option<PathBuf> {
         base_dirs
             .config_dir()
             .join(COMMAND_NAME)
-            .join("router-agent.key"),
+            .join("router-agent.ml-dsa-87.key"),
     )
 }
 
@@ -954,7 +954,7 @@ mod tests {
         ));
 
         // The router no longer requires a bearer token — a config with no
-        // auth_token validates (identity is per-frame Ed25519).
+        // auth_token validates (identity is per-frame ML-DSA-87).
         config.router.ws_url = Some("wss://router.example/agent/v1".to_owned());
         config.router.auth_token = None;
         let validated = config

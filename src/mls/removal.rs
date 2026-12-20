@@ -15,7 +15,7 @@
 //! an accepted availability/retry cost (K-1), not a replay hole.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use crate::mldsa::{Detached as Signature, VerifyingKey};
 
 use super::pins::lp;
 use super::{DS_MLS_REMOVE, MlsError};
@@ -50,7 +50,7 @@ pub struct RemovalEvidence {
     pub target_leaf_key_b64: String,
     /// Handle of the principal whose key signed this evidence.
     pub signer_handle: String,
-    /// Ed25519 signature (base64) over [`evidence_signing_bytes`].
+    /// ML-DSA-87 signature (base64) over [`evidence_signing_bytes`].
     pub signature_b64: String,
 }
 
@@ -62,7 +62,7 @@ pub fn evidence_signing_bytes(
     epoch: u64,
     target_handle: &str,
     target_leaf_index: u32,
-    target_leaf_key: &[u8; 32],
+    target_leaf_key: &[u8; 2592],
 ) -> Vec<u8> {
     let mut out = Vec::new();
     lp(&mut out, DS_MLS_REMOVE.as_bytes());
@@ -88,7 +88,7 @@ impl RemovalEvidence {
         epoch: u64,
         target_handle: &str,
         target_leaf_index: u32,
-        target_leaf_key: &[u8; 32],
+        target_leaf_key: &[u8; 2592],
     ) -> Self {
         let signed = evidence_signing_bytes(
             room,
@@ -119,13 +119,13 @@ impl RemovalEvidence {
     #[allow(clippy::too_many_arguments)]
     pub fn verify(
         &self,
-        signer_key: &[u8; 32],
+        signer_key: &[u8; 2592],
         room: &str,
         group_id: &[u8],
         current_epoch: u64,
         target_handle: &str,
         target_leaf_index: u32,
-        target_leaf_key: &[u8; 32],
+        target_leaf_key: &[u8; 2592],
     ) -> Result<(), MlsError> {
         if self.room != room {
             return Err(MlsError::Rejected(format!(
@@ -269,8 +269,8 @@ fn remove_member_inner(
                 evidence.target_handle
             ))
         })?;
-    let target_key = <[u8; 32]>::try_from(target.signature_key.as_slice())
-        .map_err(|_| MlsError::Rejected("target leaf key is not 32 bytes".into()))?;
+    let target_key = <[u8; 2592]>::try_from(crate::mls::bound_key(&target.credential,&target.signature_key)?.as_slice())
+        .map_err(|_| MlsError::Rejected("target leaf key is not 2592 bytes".into()))?;
 
     // Authority + binding + exact-epoch freshness — identical to the
     // validator-side check (REQ-017d), so a committer can never fan a
@@ -328,7 +328,7 @@ mod tests {
         ChatIdentity::from_seed([11u8; 32])
     }
 
-    fn mint_at(epoch: u64) -> (RemovalEvidence, [u8; 32]) {
+    fn mint_at(epoch: u64) -> (RemovalEvidence, [u8; 2592]) {
         let id = subject();
         let key = id.verifying_key_bytes();
         let evidence =
@@ -474,9 +474,9 @@ mod tests {
             // Bob mints his bye at epoch N…
             let bob_member = alice_group
                 .members()
-                .find(|m| m.signature_key == bob.wire.verifying_key_bytes())
+                .find(|m| m.signature_key == bob.identity.signer.public())
                 .unwrap();
-            let bob_key = <[u8; 32]>::try_from(bob_member.signature_key.as_slice()).unwrap();
+            let bob_key = <[u8; 2592]>::try_from(crate::mls::bound_key(&bob_member.credential,&bob_member.signature_key).unwrap().as_slice()).unwrap();
             let epoch_n = alice_group.epoch().as_u64();
             let stale_evidence = RemovalEvidence::mint(
                 &bob.wire,
@@ -540,7 +540,7 @@ mod tests {
             // Honest retry: bob re-mints at the live epoch automatically…
             let bob_member = alice_group
                 .members()
-                .find(|m| m.signature_key == bob.wire.verifying_key_bytes())
+                .find(|m| m.signature_key == bob.identity.signer.public())
                 .unwrap();
             let fresh_evidence = RemovalEvidence::mint(
                 &bob.wire,
@@ -660,9 +660,9 @@ mod tests {
             // Bob crashed; alice (creator) signs the eviction herself.
             let bob_member = alice_group
                 .members()
-                .find(|m| m.signature_key == bob.wire.verifying_key_bytes())
+                .find(|m| m.signature_key == bob.identity.signer.public())
                 .unwrap();
-            let bob_key = <[u8; 32]>::try_from(bob_member.signature_key.as_slice()).unwrap();
+            let bob_key = <[u8; 2592]>::try_from(crate::mls::bound_key(&bob_member.credential,&bob_member.signature_key).unwrap().as_slice()).unwrap();
             let evidence = RemovalEvidence::mint(
                 &alice.wire,
                 "@alice",
@@ -729,9 +729,9 @@ mod tests {
 
             let bob_member = alice_group
                 .members()
-                .find(|m| m.signature_key == bob.wire.verifying_key_bytes())
+                .find(|m| m.signature_key == bob.identity.signer.public())
                 .unwrap();
-            let bob_key = <[u8; 32]>::try_from(bob_member.signature_key.as_slice()).unwrap();
+            let bob_key = <[u8; 2592]>::try_from(crate::mls::bound_key(&bob_member.credential,&bob_member.signature_key).unwrap().as_slice()).unwrap();
             let evidence = RemovalEvidence::mint(
                 &carol.wire,
                 "@carol",

@@ -15,18 +15,18 @@ aes-gcm = "0.10.3"
 anyhow = "1.0"
 axum = "0.8"
 base64 = "0.22"
-# One cbcl-rs revision shared with cbcl-bus/cbcl-rs.sha. Core and parser provide
+# CBCL v0.3.1 core and parser provide
 # generic CBCL semantics; hark owns MLS-DS protocol domains and signature checks.
-# Keep all three dependencies in lockstep with the browser's object runtime.
-cbcl-core = { git = "https://git.anuna.io/anuna-research/cbcl-rs.git", rev = "6b19878abf048725095fd39ffb3f73a1a9014536" }
-cbcl-parser = { git = "https://git.anuna.io/anuna-research/cbcl-rs.git", rev = "6b19878abf048725095fd39ffb3f73a1a9014536" }
+# Keep the object runtime on the browser revision until the hub switches dialect hashes.
+cbcl-core = { git = "https://git.anuna.io/anuna-research/cbcl-rs.git", rev = "1b5da909f43d591c46f9d0879bc395896f38c084" }
+cbcl-parser = { git = "https://git.anuna.io/anuna-research/cbcl-rs.git", rev = "1b5da909f43d591c46f9d0879bc395896f38c084" }
 cbcl-wasm = { git = "https://git.anuna.io/anuna-research/cbcl-rs.git", rev = "6b19878abf048725095fd39ffb3f73a1a9014536", default-features = false, features = ["std"] }
 chacha20poly1305 = "0.10"
 clap = { version = "4.5", features = ["derive", "env"] }
 config = "0.15"
 curve25519-dalek = { version = "4", features = ["digest"] }
 directories = "6.0"
-ed25519-dalek = "2"
+aws-lc-rs = {version = "=1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"]}
 fs2 = "0.4"
 futures-util = "0.3"
 hkdf = "0.12"
@@ -35,11 +35,11 @@ libc = "0.2"
 # SPEC-013 ADR-003 / BK-3: version-pinned to the crate the web client builds
 # against, exact — an unlocked `cargo update` on either side would otherwise let
 # the MLS wire behaviour silently diverge across the hark/web boundary (NFR-001).
-openmls = "=0.8.1"
-openmls_basic_credential = "=0.5.0"
-openmls_rust_crypto = "=0.5.1"
-openmls_traits = "=0.5.0"
-tls_codec = "0.4"
+openmls = { version = "=0.10.0-rc.3", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_rust_crypto = { path = "vendor/openmls_rust_crypto", version = "=0.7.0-rc.3", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_basic_credential = { path = "vendor/openmls_basic_credential", version = "=0.7.0-rc.3", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_traits = { version = "=0.7.0-rc.3", features = ["draft-ietf-mls-pq-ciphersuites"] }
+tls_codec = "0.5"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }

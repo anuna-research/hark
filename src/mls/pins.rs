@@ -2,7 +2,7 @@
 //! assertion contexts (REQ-019, OQ-001).
 //!
 //! Pins anchor MLS membership to the authenticated wire identity: a handle's
-//! Ed25519 key is pinned from that handle's **own verified signatures** —
+//! ML-DSA-87 key is pinned from that handle's **own verified signatures** —
 //! a per-frame wire signature the transport verified, or a verified self-signed
 //! `idkey` assertion — never from hub-asserted sources (`keypkg`/`keyget`
 //! responses, presence). First observation is TOFU; a conflicting later
@@ -22,7 +22,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::engine::general_purpose::STANDARD as B64;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use crate::mldsa::{Detached as Signature, VerifyingKey};
 
 use super::{
     DS_IDKEY_ASSERT, DS_IDKEY_ROTATE, DS_MLS_INVITE, DS_MLS_PAIRGRANT, DS_MLS_RESYNC, MlsError,
@@ -33,9 +33,9 @@ const PINS_VERSION: u32 = 1;
 /// A pinned handle→key binding.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pin {
-    /// 32-byte Ed25519 verification key, base64 in the file.
-    #[serde(with = "key32")]
-    pub key: [u8; 32],
+    /// 2592-byte ML-DSA-87 verification key, base64 in the file.
+    #[serde(with = "ml_dsa_public_key")]
+    pub key: [u8; 2592],
     /// Monotonic pin epoch: bumped by each verified rotation. An `idkey`
     /// assertion's nonce binds to this, so a stale assertion cannot re-pin
     /// an old key after a rotation (REQ-019's defined nonce purpose).
@@ -45,17 +45,17 @@ pub struct Pin {
     pub flagged: bool,
 }
 
-mod key32 {
+mod ml_dsa_public_key {
     use super::B64;
     use base64::Engine as _;
-    pub fn serialize<S: serde::Serializer>(key: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: serde::Serializer>(key: &[u8; 2592], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&B64.encode(key))
     }
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 2592], D::Error> {
         let s = <String as serde::Deserialize>::deserialize(d)?;
         let bytes = B64.decode(s).map_err(serde::de::Error::custom)?;
-        <[u8; 32]>::try_from(bytes.as_slice())
-            .map_err(|_| serde::de::Error::custom("key is not 32 bytes"))
+        <[u8; 2592]>::try_from(bytes.as_slice())
+            .map_err(|_| serde::de::Error::custom("key is not 2592 bytes"))
     }
 }
 
@@ -123,7 +123,7 @@ impl PinStore {
     pub fn observe_verified(
         &mut self,
         handle: &str,
-        key: &[u8; 32],
+        key: &[u8; 2592],
     ) -> Result<Observation, MlsError> {
         match self.pins.get_mut(handle) {
             None => {
@@ -155,7 +155,7 @@ impl PinStore {
     pub fn apply_idkey(
         &mut self,
         handle: &str,
-        key: &[u8; 32],
+        key: &[u8; 2592],
         room: &str,
         nonce: u64,
         signature: &[u8],
@@ -189,8 +189,8 @@ impl PinStore {
     pub fn apply_rekey(
         &mut self,
         handle: &str,
-        old: &[u8; 32],
-        new: &[u8; 32],
+        old: &[u8; 2592],
+        new: &[u8; 2592],
         room: &str,
         epoch: u64,
         sig_old: &[u8],
@@ -255,7 +255,7 @@ impl PinStore {
     }
 }
 
-fn verify_sig(key: &[u8; 32], signed: &[u8], signature: &[u8]) -> Result<(), ()> {
+fn verify_sig(key: &[u8; 2592], signed: &[u8], signature: &[u8]) -> Result<(), ()> {
     let vk = VerifyingKey::from_bytes(key).map_err(|_| ())?;
     let sig = Signature::from_slice(signature).map_err(|_| ())?;
     vk.verify(signed, &sig).map_err(|_| ())
@@ -271,7 +271,7 @@ pub(crate) fn lp(out: &mut Vec<u8>, bytes: &[u8]) {
 /// The `cbcl-idkey-assert/v1` signed context (REQ-019): label, handle, the
 /// asserted key, the room binding (load-bearing: prevents cross-room
 /// transplant), and the pin-epoch nonce.
-pub fn idkey_signing_bytes(handle: &str, key: &[u8; 32], room: &str, nonce: u64) -> Vec<u8> {
+pub fn idkey_signing_bytes(handle: &str, key: &[u8; 2592], room: &str, nonce: u64) -> Vec<u8> {
     let mut out = Vec::new();
     lp(&mut out, DS_IDKEY_ASSERT.as_bytes());
     lp(&mut out, handle.as_bytes());
@@ -287,7 +287,7 @@ pub fn idkey_signing_bytes(handle: &str, key: &[u8; 32], room: &str, nonce: u64)
 /// member's wire key; the creator verifies under that member's PINNED key before
 /// driving a Remove, so a hub-forged `:resync` is refused. MUST be byte-identical
 /// to cbcl-bus's `resync_signing_bytes` (crates/cbcl-mls-wasm) — NFR-001.
-pub fn resync_signing_bytes(handle: &str, key: &[u8; 32], room: &str, nonce: u64) -> Vec<u8> {
+pub fn resync_signing_bytes(handle: &str, key: &[u8; 2592], room: &str, nonce: u64) -> Vec<u8> {
     let mut out = Vec::new();
     lp(&mut out, DS_MLS_RESYNC.as_bytes());
     lp(&mut out, handle.as_bytes());
@@ -308,7 +308,7 @@ pub fn resync_signing_bytes(handle: &str, key: &[u8; 32], room: &str, nonce: u64
 /// signed bytes so a grant cannot be replayed under a different asserted creator.
 pub fn invite_signing_bytes(
     room: &str,
-    creator_key: &[u8; 32],
+    creator_key: &[u8; 2592],
     token_digest: &[u8],
     not_after_ms: u64,
 ) -> Vec<u8> {
@@ -342,9 +342,9 @@ pub fn invite_signing_bytes(
 pub fn pairgrant_signing_bytes(
     room: &str,
     signer_handle: &str,
-    signer_key: &[u8; 32],
+    signer_key: &[u8; 2592],
     subject_handle: &str,
-    subject_key: &[u8; 32],
+    subject_key: &[u8; 2592],
     not_after_ms: u64,
 ) -> Vec<u8> {
     let mut out = Vec::new();
@@ -362,8 +362,8 @@ pub fn pairgrant_signing_bytes(
 /// exact byte string.
 pub fn rekey_signing_bytes(
     handle: &str,
-    old: &[u8; 32],
-    new: &[u8; 32],
+    old: &[u8; 2592],
+    new: &[u8; 2592],
     room: &str,
     epoch: u64,
 ) -> Vec<u8> {
@@ -390,7 +390,7 @@ mod tests {
         dir.join("agent.pins")
     }
 
-    fn key_of(seed: u8) -> ([u8; 32], ChatIdentity) {
+    fn key_of(seed: u8) -> ([u8; 2592], ChatIdentity) {
         let id = ChatIdentity::from_seed([seed; 32]);
         (id.verifying_key_bytes(), id)
     }
@@ -469,7 +469,7 @@ mod tests {
     /// from the idkey assertion (a resync sig can never be replayed as an idkey).
     #[test]
     fn resync_signing_bytes_layout_and_domain_separation() {
-        let key = [0xABu8; 32];
+        let key = [0xABu8; 2592];
         let got = resync_signing_bytes("@alice", &key, "@research", 7);
 
         // Independent manual construction of the pinned cross-stack vector:
@@ -480,7 +480,7 @@ mod tests {
         want.extend_from_slice(label);
         want.extend_from_slice(&6u32.to_be_bytes());
         want.extend_from_slice(b"@alice");
-        want.extend_from_slice(&32u32.to_be_bytes());
+        want.extend_from_slice(&2592u32.to_be_bytes());
         want.extend_from_slice(&key);
         want.extend_from_slice(&9u32.to_be_bytes());
         want.extend_from_slice(b"@research");
@@ -505,7 +505,7 @@ mod tests {
     /// refuses every cross-stack admission.
     #[test]
     fn invite_signing_bytes_cross_stack_vector() {
-        let key = [0xABu8; 32];
+        let key = [0xABu8; 2592];
         let digest = [0x11u8; 32]; // a fixed stand-in for SHA-256(token)
         let got = invite_signing_bytes("@research", &key, &digest, 1_785_000_000_000);
 
@@ -517,7 +517,7 @@ mod tests {
         want.extend_from_slice(label);
         want.extend_from_slice(&9u32.to_be_bytes());
         want.extend_from_slice(b"@research");
-        want.extend_from_slice(&32u32.to_be_bytes());
+        want.extend_from_slice(&2592u32.to_be_bytes());
         want.extend_from_slice(&key);
         want.extend_from_slice(&32u32.to_be_bytes());
         want.extend_from_slice(&digest);
@@ -540,8 +540,8 @@ mod tests {
     /// with nothing on either side able to see it alone.
     #[test]
     fn pairgrant_signing_bytes_cross_stack_vector() {
-        let signer = [0xABu8; 32];
-        let subject = [0xCDu8; 32];
+        let signer = [0xABu8; 2592];
+        let subject = [0xCDu8; 2592];
         let got = pairgrant_signing_bytes(
             "@research",
             "@user-qp2zs",
@@ -562,11 +562,11 @@ mod tests {
         want.extend_from_slice(b"@research");
         want.extend_from_slice(&11u32.to_be_bytes());
         want.extend_from_slice(b"@user-qp2zs");
-        want.extend_from_slice(&32u32.to_be_bytes());
+        want.extend_from_slice(&2592u32.to_be_bytes());
         want.extend_from_slice(&signer);
         want.extend_from_slice(&7u32.to_be_bytes());
         want.extend_from_slice(b"@agent6");
-        want.extend_from_slice(&32u32.to_be_bytes());
+        want.extend_from_slice(&2592u32.to_be_bytes());
         want.extend_from_slice(&subject);
         want.extend_from_slice(&1_785_000_000_000u64.to_be_bytes());
         assert_eq!(got, want, "pairing grant signing bytes match the cbcl-bus layout");
@@ -691,7 +691,7 @@ mod tests {
         use crate::signed_frame::envelope;
         for i in 0..256u32 {
             let blob = i.to_be_bytes();
-            let key = [i as u8; 32];
+            let key = [i as u8; 2592];
 
             let wire = envelope(&blob, &blob, i as u64, &blob, &blob);
             let idkey = idkey_signing_bytes("@h", &key, "@r", i as u64);

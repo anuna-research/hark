@@ -477,7 +477,8 @@ impl MlsSession {
                 .filter(|m: &SessionMeta| m.version == META_VERSION && m.room == room),
         };
 
-        let identity = MlsIdentity::from_wire_identity(wire, handle);
+        let leaf = ChatIdentity::load_or_create(&identity_dir.join(format!("{file_stem}.ml-dsa-87-leaf"))).map_err(MlsError::Storage)?;
+        let identity = MlsIdentity::certified(wire, handle, &leaf);
         let mut session = Self {
             room: room.to_string(),
             handle: handle.to_string(),
@@ -918,8 +919,8 @@ impl MlsSession {
     /// whenever a new member appears in `presence`, so late joiners can pin
     /// us for the REQ-008 adder check.
     fn own_idkey_frame(&self) -> Result<String, MlsError> {
-        let key = <[u8; 32]>::try_from(self.identity.public_key())
-            .map_err(|_| MlsError::Rejected("identity key is not 32 bytes".into()))?;
+        let key = <[u8; 2592]>::try_from(self.identity.public_key())
+            .map_err(|_| MlsError::Rejected("identity key is not 2592 bytes".into()))?;
         let nonce: u64 = self
             .pins
             .pinned(&self.handle)
@@ -998,7 +999,7 @@ impl MlsSession {
         self.genesis = Some(genesis);
         self.trust = Some(GenesisTrust::Authoritative);
         // The creator pins itself (its own key is trivially verified).
-        let key = <[u8; 32]>::try_from(self.identity.public_key()).unwrap();
+        let key = <[u8; 2592]>::try_from(self.identity.public_key()).unwrap();
         self.pins.observe_verified(&self.handle, &key)?;
         self.persist_meta()
     }
@@ -1417,7 +1418,7 @@ impl MlsSession {
             .unwrap_or(0);
         let nonce = now.max(self.last_resync_nonce.saturating_add(1));
         self.last_resync_nonce = nonce;
-        let Ok(key) = <[u8; 32]>::try_from(self.identity.public_key()) else {
+        let Ok(key) = <[u8; 2592]>::try_from(self.identity.public_key()) else {
             return Vec::new();
         };
         let wire = ChatIdentity::from_seed(self.wire_seed);
@@ -1539,8 +1540,8 @@ impl MlsSession {
                     .unwrap_or(false)
             })
             .ok_or_else(|| MlsError::Rejected(format!("{target} is not a live leaf")))?;
-        let leaf_key = <[u8; 32]>::try_from(leaf.signature_key.as_slice())
-            .map_err(|_| MlsError::Rejected("target leaf key is not 32 bytes".into()))?;
+        let leaf_key = <[u8; 2592]>::try_from(crate::mls::bound_key(&leaf.credential,&leaf.signature_key)?.as_slice())
+            .map_err(|_| MlsError::Rejected("target leaf key is not 2592 bytes".into()))?;
         let leaf_index = leaf.index.u32();
         let wire = ChatIdentity::from_seed(self.wire_seed);
         let evidence = RemovalEvidence::mint(
@@ -1659,10 +1660,10 @@ impl MlsSession {
             .ok_or("no pinned key for the requester")?;
         let key = pin.key;
         {
-            use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+            use crate::mldsa::{Detached as Signature, VerifyingKey};
             let signed = super::pins::resync_signing_bytes(requester, &key, &self.room, nonce);
             let vk = VerifyingKey::from_bytes(&key)
-                .map_err(|_| "pinned key is not a valid Ed25519 key".to_owned())?;
+                .map_err(|_| "pinned key is not a valid ML-DSA-87 key".to_owned())?;
             let sig = Signature::from_slice(&sig)
                 .map_err(|_| "resync signature is malformed".to_owned())?;
             vk.verify(&signed, &sig)
@@ -2422,9 +2423,9 @@ impl MlsSession {
             .ok_or_else(|| MlsError::Rejected("not in a group".into()))?;
         let me = group
             .members()
-            .find(|m| m.signature_key == self.identity.public_key())
+            .find(|m| m.signature_key == self.identity.signer.public())
             .ok_or_else(|| MlsError::Rejected("own leaf not found".into()))?;
-        let key = <[u8; 32]>::try_from(me.signature_key.as_slice()).unwrap();
+        let key = <[u8; 2592]>::try_from(crate::mls::bound_key(&me.credential,&me.signature_key)?.as_slice()).unwrap();
         let wire = ChatIdentity::from_seed(self.wire_seed);
         let evidence = RemovalEvidence::mint(
             &wire,
@@ -2615,8 +2616,8 @@ fn kw_b64(text: &str, key: &str) -> Option<Vec<u8>> {
     }
 }
 
-fn kw_bytes32(text: &str, key: &str) -> Option<[u8; 32]> {
-    <[u8; 32]>::try_from(kw_b64(text, key)?.as_slice()).ok()
+fn kw_bytes32(text: &str, key: &str) -> Option<[u8; 2592]> {
+    <[u8; 2592]>::try_from(kw_b64(text, key)?.as_slice()).ok()
 }
 
 /// Handles from `(presence @room :members (@a @b …))`.
@@ -3526,11 +3527,11 @@ mod tests {
         );
         let nonce = kw_u64(resync, ":nonce").expect("a nonce");
         let sig = kw_b64(resync, ":sig").expect("a signature");
-        let key = <[u8; 32]>::try_from(agent.identity.public_key()).unwrap();
+        let key = <[u8; 2592]>::try_from(agent.identity.public_key()).unwrap();
         // An unsigned request is a hub-forgeable eviction of a healthy member,
         // so the verifier checks this against the requester's PINNED key.
         {
-            use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+            use crate::mldsa::{Detached as Signature, VerifyingKey};
             let vk = VerifyingKey::from_bytes(&a_wire.verifying_key_bytes()).unwrap();
             let signed =
                 super::super::pins::resync_signing_bytes(&agent.handle, &key, "@room", nonce);

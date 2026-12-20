@@ -224,6 +224,7 @@ pub fn process_inbound(
     let authenticated_sender = credential_handle(processed.credential())?;
 
     match processed.into_content() {
+        ProcessedMessageContent::OwnPendingCommit | ProcessedMessageContent::OwnPrivateMessage => Err(MlsError::Rejected("unexpected own MLS message".into())),
         ProcessedMessageContent::ApplicationMessage(app) => {
             let _sender_index = sender_index.ok_or_else(|| {
                 MlsError::Rejected("application message from a non-member sender (REQ-017e)".into())
@@ -271,13 +272,13 @@ pub fn process_inbound(
                 }
             }
             // Collect TOFU pins for validated Adds before merging.
-            let tofu: Vec<(String, [u8; 32])> = staged
+            let tofu: Vec<(String, [u8; 2592])> = staged
                 .add_proposals()
                 .filter_map(|add| {
                     let leaf = add.add_proposal().key_package().leaf_node();
                     let handle = credential_handle(leaf.credential()).ok()?;
                     if pins.pinned(&handle).is_none() {
-                        let key = <[u8; 32]>::try_from(leaf.signature_key().as_slice()).ok()?;
+                        let key = <[u8; 2592]>::try_from(crate::mls::bound_key(leaf.credential(),leaf.signature_key().as_slice()).ok()?.as_slice()).ok()?;
                         Some((handle, key))
                     } else {
                         None
@@ -352,7 +353,7 @@ pub fn reject_v1_owner_removal(group: &MlsGroup, staged: &StagedCommit) -> Resul
         let removed_index = remove.remove_proposal().removed();
         if let Some(target) = group.members().find(|m| m.index == removed_index) {
             let target_handle = credential_handle(&target.credential)?;
-            if target_handle == owner_handle && owner_key.as_slice() == target.signature_key.as_slice() {
+            if target_handle == owner_handle && owner_key.as_slice() == crate::mls::bound_key(&target.credential,&target.signature_key)?.as_slice() {
                 return Err(MlsError::Rejected(format!(
                     "v1 owner-removal rejected: commit removes the immutable owner {owner_handle} \
                      (REQ-098; v1 authority turnover uses a successor room, CON-010)"
@@ -449,7 +450,7 @@ fn validate_external_commit(
         )
     })?;
     let handle = credential_handle(leaf.credential())?;
-    let leaf_key = leaf.signature_key().as_slice();
+    let leaf_key = &crate::mls::bound_key(leaf.credential(),leaf.signature_key().as_slice())?[..];
 
     let presented: ExternalAdmission = serde_json::from_slice(aad).map_err(|_| {
         MlsError::Rejected(
@@ -491,7 +492,7 @@ fn validate_external_commit(
     // checked that claim, so this is redundant there — and kept, because a rule
     // that holds for every leaf is easier to keep true than one with an exception.)
     if let Some(pin) = pins.pinned(&handle) {
-        if pin.key != leaf.signature_key().as_slice() {
+        if pin.key.as_slice() != crate::mls::bound_key(leaf.credential(),leaf.signature_key().as_slice())? {
             return Err(MlsError::Rejected(format!(
                 "external Commit refused: {handle} presented a leaf key that is not the one \
                  pinned for it (REQ-012d hard reject)"
@@ -544,7 +545,7 @@ fn validate_staged_commit(
     if changes_membership {
         match elect_committer(&members, group_genesis_creator(group).as_ref()) {
             Some((owner_handle, owner_key))
-                if owner_handle == committer_handle && owner_key == committer.signature_key => {}
+                if owner_handle == committer_handle && owner_key == crate::mls::bound_key(&committer.credential,&committer.signature_key)? => {}
             Some((owner_handle, _)) => {
                 return Err(MlsError::Rejected(format!(
                     "membership-changing commit from {committer_handle}, but the elected \
@@ -605,8 +606,8 @@ fn validate_staged_commit(
                 ))
             })?;
         let target_handle = credential_handle(&target.credential)?;
-        let target_key = <[u8; 32]>::try_from(target.signature_key.as_slice())
-            .map_err(|_| MlsError::Rejected("target leaf key is not 32 bytes".into()))?;
+        let target_key = <[u8; 2592]>::try_from(crate::mls::bound_key(&target.credential,&target.signature_key)?.as_slice())
+            .map_err(|_| MlsError::Rejected("target leaf key is not 2592 bytes".into()))?;
 
         let ev = evidence.ok_or_else(|| {
             MlsError::Rejected(format!(
@@ -676,8 +677,8 @@ fn validate_standalone_proposal(
                 .find(|m| m.index == removed_index)
                 .ok_or_else(|| MlsError::Rejected("remove targets unknown leaf".into()))?;
             let target_handle = credential_handle(&target.credential)?;
-            let target_key = <[u8; 32]>::try_from(target.signature_key.as_slice())
-                .map_err(|_| MlsError::Rejected("target leaf key is not 32 bytes".into()))?;
+            let target_key = <[u8; 2592]>::try_from(crate::mls::bound_key(&target.credential,&target.signature_key)?.as_slice())
+                .map_err(|_| MlsError::Rejected("target leaf key is not 2592 bytes".into()))?;
             let ev = evidence.ok_or_else(|| {
                 MlsError::Rejected("remove proposal carries no removal evidence (REQ-014)".into())
             })?;
@@ -725,7 +726,7 @@ fn validate_leaf_against_pins(
         )));
     }
     if let Some(pin) = pins.pinned(&handle) {
-        if leaf.signature_key().as_slice() != pin.key {
+        if crate::mls::bound_key(leaf.credential(),leaf.signature_key().as_slice())? != pin.key {
             return Err(MlsError::Rejected(format!(
                 "{object} leaf for {handle} does not match the pinned wire key (REQ-017b)"
             )));
@@ -756,8 +757,8 @@ fn validate_updated_leaf(
              `:from`-forgery path)"
         )));
     }
-    let new_key = new_leaf.signature_key().as_slice();
-    if new_key != current.signature_key.as_slice() {
+    let new_key = &crate::mls::bound_key(new_leaf.credential(),new_leaf.signature_key().as_slice())?[..];
+    if new_key != crate::mls::bound_key(&current.credential,&current.signature_key)?.as_slice() {
         // Key change: only a verified REQ-011 rotation (already re-pinned)
         // authorises exactly this handle→new-key rebind.
         match pins.pinned(&new_handle) {
@@ -925,8 +926,10 @@ mod tests {
 
         // Bob (mallory-style) forges a leaf claiming to be @alice with his
         // own signature key.
+        use crate::chat_frame::FrameSigner;
+        let proof = bob.wire.sign(&crate::mls::binding_input(b"@alice", bob.identity.signer.public()));
         let forged = CredentialWithKey {
-            credential: BasicCredential::new(b"@alice".to_vec()).into(),
+            credential: BasicCredential::new([crate::mls::BINDING_LABEL, bob.identity.public_key(), &proof, b"@alice"].concat()).into(),
             signature_key: bob.identity.signer.public().into(),
         };
         let params = LeafNodeParameters::builder()
@@ -1014,7 +1017,7 @@ mod tests {
             .members()
             .find(|m| credential_handle(&m.credential).unwrap() == "@bob")
             .unwrap();
-        let bob_key = <[u8; 32]>::try_from(bob_member.signature_key.as_slice()).unwrap();
+        let bob_key = <[u8; 2592]>::try_from(crate::mls::bound_key(&bob_member.credential,&bob_member.signature_key).unwrap().as_slice()).unwrap();
         let epoch = alice_group.epoch().as_u64();
         let evidence = RemovalEvidence::mint(
             &bob.wire,

@@ -1,8 +1,8 @@
 //! Live interop test for the cbcl-chat transport (IMPL-003 §6).
 //!
-//! Proves the hard part: a hark agent's Ed25519-signed `hello` over verbatim
+//! Proves the hard part: a hark agent's ML-DSA-87-signed `hello` over verbatim
 //! CBCL bytes is accepted by a *real* running cbcl-chat hub — i.e. hark's
-//! `ed25519-dalek` signature interoperates with the hub's libsodium
+//! `ml-dsa` signature interoperates with the hub's libsodium
 //! `verify-sender` (SPEC-001 CON-006). Acceptance is now proven by
 //! `create_chat_agent` returning `Ok`: it blocks on the hub's join handshake
 //! (`roomcfg` on accept, `(error … "slug")` on reject) before returning, so a
@@ -38,7 +38,7 @@ async fn signed_hello_is_accepted_by_live_hub() {
 
     // A successful return is the assertion: create_chat_agent only returns Ok
     // after the hub acknowledged the join with a roomcfg frame, which it does
-    // only once it has verified the Ed25519 signature against the :key. A broken
+    // only once it has verified the ML-DSA-87 signature against the :key. A broken
     // signature would come back as ChatError::JoinRejected("bad-signature").
     let (handle, _warnings) = create_chat_agent(
         store.clone(),

@@ -1114,7 +1114,7 @@ async fn create_router_transport_agent(
     let auto_install = request
         .auto_install_advertised
         .unwrap_or(state.config.agent.auto_install_advertised);
-    // SPEC-012: the router connection authenticates per-frame by Ed25519
+    // SPEC-012: the router connection authenticates per-frame by ML-DSA-87
     // signature (no bearer token). Load the daemon's stable router identity key,
     // creating it on first use; the hub TOFU-enrols it on the signed hello.
     let identity_path = crate::config::default_router_identity_path().ok_or_else(|| {
@@ -1154,8 +1154,8 @@ async fn create_router_transport_agent(
 }
 
 /// Chat transport: join a cbcl-chat channel as a signed member. The wire handle
-/// is per-process and required; its Ed25519 key lives at
-/// `<identity_dir>/<handle>.key` (loaded or created). The router-specific
+/// is per-process and required; its ML-DSA-87 key lives at
+/// `<identity_dir>/<handle>.ml-dsa-87.key` (loaded or created). The router-specific
 /// auto-install step is skipped — a chat hub has no `@router`.
 async fn create_chat_transport_agent(
     state: AppState,
@@ -1196,7 +1196,7 @@ async fn create_chat_transport_agent(
     let dialects = request.dialects.clone();
     let key_path = chat
         .identity_dir
-        .join(format!("{}.key", chat_key_filename(wire_handle)));
+        .join(format!("{}.ml-dsa-87.key", chat_key_filename(wire_handle)));
     let identity = ChatIdentity::load_or_create(&key_path).map_err(|error| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2600,7 +2600,7 @@ async fn resume_chat_agent(
 ) -> Result<(), ChatError> {
     let key_path = chat
         .identity_dir
-        .join(format!("{}.key", chat_key_filename(&record.wire_handle)));
+        .join(format!("{}.ml-dsa-87.key", chat_key_filename(&record.wire_handle)));
     let identity = ChatIdentity::load_or_create(&key_path)
         .map_err(|error| ChatError::Store(format!("chat identity {key_path:?}: {error}")))?;
     let file_stem = chat_key_filename(&record.wire_handle);

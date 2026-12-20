@@ -19,7 +19,7 @@ pub struct AddAuth {
     pub targets: Vec<String>,
     pub welcome_digest: String,
     pub genesis_anchor_hash: String,
-    pub sig: [u8; 64],
+    pub sig: [u8; 4627],
 }
 
 /// A modelled MLS commit's membership delta.
@@ -36,7 +36,7 @@ fn sorted(v: &[String]) -> Vec<String> {
 }
 
 /// The H7 v1 commit validation decision.
-pub fn validate_v1_commit(owner: &str, creator_vk: &[u8; 32], c: &Commit) -> Verdict {
+pub fn validate_v1_commit(owner: &str, creator_vk: &[u8; 2592], c: &Commit) -> Verdict {
     if c.removed.iter().any(|k| k == owner) {
         return Verdict::Reject("owner-removal-rejected");
     }
@@ -70,10 +70,10 @@ pub fn validate_v1_commit(owner: &str, creator_vk: &[u8; 32], c: &Commit) -> Ver
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mls_ds::protocol::Ed25519Keypair;
+    use crate::mls_ds::protocol::MlDsa87Keypair;
 
     fn d(nib: &str) -> String { format!("sha256:{}", nib.repeat(64)) }
-    fn auth_for(targets: &[&str], creator: &Ed25519Keypair) -> AddAuth {
+    fn auth_for(targets: &[&str], creator: &MlDsa87Keypair) -> AddAuth {
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let t = DomainTuple::AddAuth { room: "r".into(), source_author_key: creator.key_id(), base_seq: 4, base_hash: d("a"), ciphertext_digest: d("b"), targets: targets.clone(), welcome_digest: d("c"), genesis_anchor_hash: d("d") };
         let sig = t.sign(creator);
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn owner_removal_and_add_consistency() {
-        let creator = Ed25519Keypair::from_seed(&[2u8; 32]);
+        let creator = MlDsa87Keypair::from_seed(&[2u8; 32]);
         let vk = creator.public_bytes();
         assert_eq!(validate_v1_commit(OWNER, &vk, &Commit { added: vec![], removed: vec![OWNER.into()], add_auth: None }), Verdict::Reject("owner-removal-rejected"));
         assert_eq!(validate_v1_commit(OWNER, &vk, &Commit { added: vec!["@a".into(), "@b".into()], removed: vec![], add_auth: Some(auth_for(&["@a", "@b"], &creator)) }), Verdict::Accept);

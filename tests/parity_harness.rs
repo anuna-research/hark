@@ -24,7 +24,7 @@
 //!   cargo test --test parity_harness -- --nocapture
 
 use cbcl_core::canonical::canonical_encode;
-use hark::mls_ds::protocol::{b64url_encode, DomainTuple, Ed25519Keypair, ReadContext};
+use hark::mls_ds::protocol::{b64url_encode, DomainTuple, MlDsa87Keypair, ReadContext};
 use cbcl_core::sexpr::{Atom, SExpr};
 
 use hark::mls_ds::boundary::{self, AddAuth, Commit};
@@ -205,13 +205,13 @@ fn all_15() -> Vec<(&'static str, DomainTuple)> {
 
 #[test]
 fn oracle2_crypto_domain_separation_and_field_mutation() {
-    let kp = Ed25519Keypair::from_seed(&[7u8; 32]);
+    let kp = MlDsa87Keypair::from_seed(&[7u8; 32]);
     let vk = kp.public_bytes();
     let tuples = all_15();
     assert_eq!(tuples.len(), 15, "complete corrected inventory");
 
     // sign each under its own tag.
-    let sigs: Vec<[u8; 64]> = tuples.iter().map(|(_, t)| t.sign(&kp)).collect();
+    let sigs: Vec<[u8; 4627]> = tuples.iter().map(|(_, t)| t.sign(&kp)).collect();
 
     // P — each sig verifies under its OWN tuple.
     for (i, (name, t)) in tuples.iter().enumerate() {
@@ -239,7 +239,7 @@ fn oracle2_crypto_domain_separation_and_field_mutation() {
     assert!(!mutated_scalar.verify(&vk, &sig), "crypto/NO: scalar mutation (base_seq) must reject");
 
     // NI — a wrong key never verifies.
-    let forger = Ed25519Keypair::from_seed(&[9u8; 32]);
+    let forger = MlDsa87Keypair::from_seed(&[9u8; 32]);
     assert!(!base.verify(&forger.public_bytes(), &sig), "crypto/NI: wrong key rejects");
     println!("[oracle2] 15/15 own-tag verify; {transplant_rejections} domain-transplant + field/scalar/wrong-key rejections");
 }
@@ -283,14 +283,14 @@ fn norm_of_anchor(v: &AnchorBinding) -> &'static str {
 }
 
 // -- record-core native builders (hark transition_record) --
-fn signed_record(seq: i64, prev: &str, ds: &Ed25519Keypair) -> RecordResponse {
+fn signed_record(seq: i64, prev: &str, ds: &MlDsa87Keypair) -> RecordResponse {
     let rec = list(vec![sym("log-v1"), st("room-alpha"), num(seq), st(prev)]);
     let rh = record_hash(&rec);
     let sig = DomainTuple::Record { log_record: rec.clone() }.sign(ds);
     RecordResponse { seq, prev_hash: prev.into(), record_hash: rh, record_signature: sig, log_record: rec, genesis_ref: "sha256:anchor".into() }
 }
 fn record_scenario(name: &str) -> &'static str {
-    let ds = Ed25519Keypair::from_seed(&[5u8; 32]);
+    let ds = MlDsa87Keypair::from_seed(&[5u8; 32]);
     let vk = ds.public_bytes();
     let log = ClientLog { cursor: 0, cursor_hash: H0.into() };
     let v = match name {
@@ -298,7 +298,7 @@ fn record_scenario(name: &str) -> &'static str {
         "commit-wrong-seq-notNext" => transition_record(&log, &vk, &signed_record(2, H0, &ds)),
         "commit-wrong-prev-notNext" => transition_record(&log, &vk, &signed_record(1, "sha256:deadbeef", &ds)),
         "commit-bad-ds-sig-violation" => {
-            let forger = Ed25519Keypair::from_seed(&[6u8; 32]);
+            let forger = MlDsa87Keypair::from_seed(&[6u8; 32]);
             transition_record(&log, &vk, &signed_record(1, H0, &forger))
         }
         "commit-record-hash-mismatch-violation" => {
@@ -313,10 +313,10 @@ fn record_scenario(name: &str) -> &'static str {
 
 // -- add-authorization native builders (hark boundary::validate_v1_commit) --
 fn boundary_scenario(name: &str) -> &'static str {
-    let creator = Ed25519Keypair::from_seed(&[2u8; 32]);
+    let creator = MlDsa87Keypair::from_seed(&[2u8; 32]);
     let vk = creator.public_bytes();
     let owner = "@owner";
-    let mk_auth = |targets: &[&str], signer: &Ed25519Keypair| -> AddAuth {
+    let mk_auth = |targets: &[&str], signer: &MlDsa87Keypair| -> AddAuth {
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let t = DomainTuple::AddAuth { room: "r".into(), source_author_key: creator.key_id(), base_seq: 4, base_hash: digest("a"), ciphertext_digest: digest("b"), targets: targets.clone(), welcome_digest: digest("c"), genesis_anchor_hash: digest("d") };
         let sig = t.sign(signer);
@@ -325,7 +325,7 @@ fn boundary_scenario(name: &str) -> &'static str {
     let v = match name {
         "add-valid-auth-admit" => boundary::validate_v1_commit(owner, &vk, &Commit { added: vec!["@a".into(), "@b".into()], removed: vec![], add_auth: Some(mk_auth(&["@a", "@b"], &creator)) }),
         "add-invalid-auth-violation" => {
-            let wrong = Ed25519Keypair::from_seed(&[8u8; 32]);
+            let wrong = MlDsa87Keypair::from_seed(&[8u8; 32]);
             boundary::validate_v1_commit(owner, &vk, &Commit { added: vec!["@a".into()], removed: vec![], add_auth: Some(mk_auth(&["@a"], &wrong)) })
         }
         "commit-non-add-carries-auth-violation" => boundary::validate_v1_commit(owner, &vk, &Commit { added: vec![], removed: vec![], add_auth: Some(mk_auth(&["@a"], &creator)) }),
@@ -336,15 +336,15 @@ fn boundary_scenario(name: &str) -> &'static str {
 
 // -- genesis native builders (hark genesis::validate_genesis, CON-008) --
 fn genesis_scenario(name: &str) -> &'static str {
-    let creator = Ed25519Keypair::from_seed(&[3u8; 32]);
-    let ds = Ed25519Keypair::from_seed(&[5u8; 32]);
+    let creator = MlDsa87Keypair::from_seed(&[3u8; 32]);
+    let ds = MlDsa87Keypair::from_seed(&[5u8; 32]);
     let (cvk, dvk) = (creator.public_bytes(), ds.public_bytes());
     let room = "room-alpha";
     let build = |grade: &'static str, link_room: &str, bad_claim: bool| -> Candidate {
         let creator_key = creator.key_id();
         let core = list(vec![sym("room-claim-v1"), st(room), st("L"), sym(&creator_key), num(1), st("m")]);
         let creator_sig = if bad_claim {
-            DomainTuple::Claim { room_claim_core: core.clone() }.sign(&Ed25519Keypair::from_seed(&[99u8; 32]))
+            DomainTuple::Claim { room_claim_core: core.clone() }.sign(&MlDsa87Keypair::from_seed(&[99u8; 32]))
         } else {
             DomainTuple::Claim { room_claim_core: core.clone() }.sign(&creator)
         };
@@ -420,10 +420,10 @@ fn oracle3_semantic_parity_against_js_manifest() {
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ORACLE 2b — CROSS-RUNTIME DS SIGNATURE (the LFE hub signs, hark verifies)
-// The crypto honest-path of TEST-025: a real cbcl-bus hub (cbcl-mls-ds-sign, enacl/
+// The crypto honest-path of TEST-025: a real cbcl-bus hub (cbcl-mls-ds-sign, OTP/
 // libsodium) DS-signs a record; a hark client pinned to the hub key ACCEPTS it and
-// rejects any other signer. Proves key-derivation, record_hash, verify, and
-// DETERMINISTIC-signature byte-parity across the two runtimes over the vector the LFE
+// rejects any other signer. Proves record hash, verification, and
+// signing input parity across the two runtimes over the vector the LFE
 // hub emits (tests/fixtures/ds_sign_vectors.txt).
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -454,19 +454,14 @@ fn oracle2b_lfe_hub_ds_signature_interop() {
             .map(|(_, v)| v.trim().to_string())
             .unwrap_or_else(|| panic!("interop vector missing {key}"))
     };
-    let seed = hex_arr::<32>(&kv("seed_hex"));
-    let ds_pubkey = hex_arr::<32>(&kv("ds_pubkey_hex"));
+    let preimage = hex_bytes(&kv("preimage_hex"));
+    let ds_pubkey = hex_arr::<2592>(&kv("ds_pubkey_hex"));
     let room = kv("room");
     let seq: i64 = kv("seq").parse().unwrap();
     let prev = kv("prev_hash");
     let expected_rh = kv("record_hash");
-    let sig = hex_arr::<64>(&kv("sig_hex"));
+    let sig = hex_arr::<4627>(&kv("sig_hex"));
 
-    // 1. key-derivation parity — enacl seed->key == hark from_seed (RFC 8032).
-    let kp = Ed25519Keypair::from_seed(&seed);
-    assert_eq!(kp.public_bytes(), ds_pubkey, "seed->pubkey parity (enacl == cbcl-core)");
-
-    // 2. record_hash parity over the rebuilt (log-v1 room seq prev) record.
     let rec = list(vec![sym("log-v1"), st(&room), num(seq), st(&prev)]);
     assert_eq!(record_hash(&rec), expected_rh, "record_hash parity");
 
@@ -474,11 +469,10 @@ fn oracle2b_lfe_hub_ds_signature_interop() {
     let record = DomainTuple::Record { log_record: rec.clone() };
     assert!(record.verify(&ds_pubkey, &sig), "hark verifies the LFE hub DS signature");
 
-    // 4. deterministic-signature byte-parity — hark's own sig equals the LFE sig.
-    assert_eq!(record.sign(&kp), sig, "Ed25519 deterministic sig parity (enacl == cbcl-core)");
+    assert_eq!(record.signable_bytes(), preimage, "OTP and Hark sign identical bytes");
 
     // 5. NI — a non-pinned signer is rejected (ds-key-substitution).
-    let forger = Ed25519Keypair::from_seed(&[0u8; 32]);
+    let forger = MlDsa87Keypair::from_seed(&[0u8; 32]);
     assert!(!record.verify(&forger.public_bytes(), &sig), "non-pinned key rejects the signature");
-    println!("[oracle2b] LFE hub -> hark DS-signature interop: key + record_hash + verify + deterministic-sig parity");
+    println!("[oracle2b] LFE hub -> hark DS-signature interop: signing input + record hash + signature verification");
 }

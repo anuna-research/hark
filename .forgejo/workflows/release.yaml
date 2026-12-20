@@ -47,7 +47,7 @@ on:
 
 # The pinned cbcl-rs commit hark releases build against. Bump per release.
 env:
-  CBCL_RS_REF: 1c6fa8f581a69a7bcb88fb787fa37c81f5de4221
+  CBCL_RS_REF: 1b5da909f43d591c46f9d0879bc395896f38c084
 
 jobs:
   build-and-publish:

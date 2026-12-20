@@ -37,7 +37,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 
 use super::pull::{PullAction, PullDriver};
-use super::wire::{pk32, DsInbound, DsWire};
+use super::wire::{decode_public_key, DsInbound, DsWire};
 use super::{ClientLog, Verdict};
 use cbcl_core::sexpr::{Atom, SExpr};
 
@@ -208,8 +208,10 @@ async fn run_connection(cfg: &DsPullConfig, apply_tx: &mpsc::Sender<DsApply>) ->
     };
 
     let mut anchor = read_pin(&cfg.state_dir, "anchor");
-    let mut ds_vk: Option<[u8; 32]> =
-        read_pin(&cfg.state_dir, "ds.pk").and_then(|h| pk32(&h).ok());
+    let Ok(mut ds_vk) = read_pin(&cfg.state_dir, "ds.pk")
+        .map(|h| decode_public_key(&h)).transpose() else {
+        return LoopEnd::Terminal("invalid DS key pin, explicit rotation required");
+    };
     let mut wire = DsWire::new(&cfg.room);
     let mut driver = PullDriver::new(cfg.initial_log.clone(), anchor.clone());
 
@@ -261,12 +263,12 @@ async fn run_connection(cfg: &DsPullConfig, apply_tx: &mpsc::Sender<DsApply>) ->
                         let hex: String = got_vk.iter().map(|b| format!("{b:02x}")).collect();
                         write_pin(&cfg.state_dir, "ds.pk", &hex);
                         anchor = Some(got_anchor.clone());
-                        ds_vk = Some(got_vk);
+                        ds_vk = Some(*got_vk);
                         // The driver binds records to the saved anchor from here on.
                         driver = PullDriver::new(driver.cursor().clone(), anchor.clone());
                     }
                     (Some(saved_anchor), Some(saved_vk)) => {
-                        if *saved_anchor != got_anchor || *saved_vk != got_vk {
+                        if *saved_anchor != got_anchor || *saved_vk != *got_vk {
                             tracing::error!(room = %cfg.room, "genesis-anchor/ds-key pin conflict — ds-equivocation, stopping with evidence");
                             return LoopEnd::Terminal("pin conflict");
                         }

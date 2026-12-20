@@ -1,7 +1,7 @@
 //! cbcl-chat frame decoding + the signing seam (SPEC-001 CON-006, IMPL-003 §5).
 //!
 //! A `/chat/v1` hub→client frame is `u32 big-endian payload length ‖ payload ‖
-//! 64-byte Ed25519 signature`, byte-identical to what the browser client reads
+//! 64-byte receipt`, byte-identical to what the browser client reads
 //! (`apps/cbcl_chat/priv/web/app.js`, `onFrame`). This module decodes that
 //! framing and defines the [`FrameSigner`] seam the identity key plugs into.
 //!
@@ -17,12 +17,13 @@
 //! `verify-sender`), so a delivered frame's payload is already custody-checked,
 //! exactly as the browser treats it.
 
-/// Length of an Ed25519 signature in bytes.
-pub const SIG_LEN: usize = 64;
+/// Length of an ML-DSA-87 signature in bytes.
+pub const SIG_LEN: usize = 4627;
+const RECEIPT_LEN: usize = 64;
 /// Length of the big-endian `u32` payload-length prefix.
 pub const LEN_PREFIX: usize = 4;
 
-/// Produces a 64-byte Ed25519 signature over the given bytes. Implemented by
+/// Produces a 4627-byte ML-DSA-87 signature over the given bytes. Implemented by
 /// [`crate::identity::ChatIdentity`]; invoked only by
 /// `signed_transport::SignedConn`, which always passes the domain-separated
 /// envelope (`signed_frame::envelope`), never bare payload bytes (SPEC-013
@@ -43,7 +44,7 @@ pub fn decode_payload(frame: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
-    let expected = LEN_PREFIX.checked_add(len)?.checked_add(SIG_LEN)?;
+    let expected = LEN_PREFIX.checked_add(len)?.checked_add(RECEIPT_LEN)?;
     if frame.len() != expected {
         return None;
     }
@@ -61,7 +62,7 @@ pub fn decode_payload(frame: &[u8]) -> Option<&[u8]> {
 pub struct ReceiveFrame<'a> {
     /// The CBCL payload bytes.
     pub payload: &'a [u8],
-    /// The retained 64-byte outer Ed25519 signature, verified under the pinned DS key.
+    /// The retained 4627-byte outer ML-DSA-87 signature, verified under the pinned DS key.
     pub signature: [u8; SIG_LEN],
 }
 
@@ -86,15 +87,15 @@ pub fn decode_frame(frame: &[u8]) -> Option<ReceiveFrame<'_>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_frame, decode_payload, LEN_PREFIX, SIG_LEN};
+    use super::{decode_frame, decode_payload, LEN_PREFIX, RECEIPT_LEN};
 
     /// Build a hub-shaped frame by hand: `len(4, big-endian) ‖ payload ‖ sig(64)`.
     /// Test-local on purpose — production has no bare-payload encoder (R4-06).
     fn frame(payload: &[u8], sig_byte: u8) -> Vec<u8> {
-        let mut f = Vec::with_capacity(LEN_PREFIX + payload.len() + SIG_LEN);
+        let mut f = Vec::with_capacity(LEN_PREFIX + payload.len() + RECEIPT_LEN);
         f.extend_from_slice(&(payload.len() as u32).to_be_bytes());
         f.extend_from_slice(payload);
-        f.extend_from_slice(&[sig_byte; SIG_LEN]);
+        f.extend_from_slice(&[sig_byte; RECEIPT_LEN]);
         f
     }
 
@@ -107,10 +108,11 @@ mod tests {
     #[test]
     fn decode_frame_retains_the_outer_signature() {
         let payload = b"(ds-response :op record-commit)";
-        let raw = frame(payload, 0xC7);
+        let mut raw = frame(payload, 0xC7);
+        raw.resize(4+payload.len()+super::SIG_LEN,0xC7);
         let f = decode_frame(&raw).expect("well-formed frame decodes");
         assert_eq!(f.payload, &payload[..]);
-        assert_eq!(f.signature, [0xC7u8; SIG_LEN]); // RETAINED, not discarded (CON-012)
+        assert_eq!(f.signature, [0xC7u8; super::SIG_LEN]); // RETAINED, not discarded (CON-012)
         assert!(decode_frame(&[0, 0]).is_none()); // malformed rejected, same as decode_payload
     }
 
@@ -118,7 +120,7 @@ mod tests {
     fn layout_matches_browser_format() {
         // 4-byte big-endian length, then payload, then 64-byte sig.
         let f = frame(b"hi", 0xAB);
-        assert_eq!(f.len(), LEN_PREFIX + 2 + SIG_LEN);
+        assert_eq!(f.len(), LEN_PREFIX + 2 + RECEIPT_LEN);
         assert_eq!(&f[0..4], &[0, 0, 0, 2]); // len = 2, big-endian
         assert_eq!(&f[4..6], b"hi");
         assert!(f[6..].iter().all(|&b| b == 0xAB)); // 64-byte sig region
@@ -139,8 +141,8 @@ mod tests {
         f.extend_from_slice(&2u32.to_be_bytes());
         f.extend_from_slice(b"hi");
         assert_eq!(decode_payload(&f), None);
-        // Payload + partial signature is also rejected (not exactly SIG_LEN).
-        f.extend_from_slice(&[0u8; SIG_LEN - 1]);
+        // Payload + partial signature is also rejected (not exactly RECEIPT_LEN).
+        f.extend_from_slice(&[0u8; RECEIPT_LEN - 1]);
         assert_eq!(decode_payload(&f), None);
     }
 

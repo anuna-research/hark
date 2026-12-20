@@ -9,7 +9,7 @@
 //!
 //!   cargo test --test ds_socket_interop -- --nocapture
 
-use hark::mls_ds::protocol::{DomainTuple, Ed25519Keypair};
+use hark::mls_ds::protocol::{DomainTuple, MlDsa87Keypair};
 use cbcl_core::sexpr::{Atom, SExpr};
 use futures_util::{SinkExt, StreamExt};
 use hark::mls_ds::pull::{PullAction, PullDriver};
@@ -34,9 +34,9 @@ fn log_record(seq: i64, prev: &str) -> SExpr {
 fn to_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
-fn from_hex_64(s: &str) -> [u8; 64] {
+fn signature_from_hex(s: &str) -> [u8; 4627] {
     let v: Vec<u8> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect();
-    let mut a = [0u8; 64];
+    let mut a = [0u8; 4627];
     a.copy_from_slice(&v);
     a
 }
@@ -45,10 +45,10 @@ struct Rec {
     seq: i64,
     prev: String,
     rh: String,
-    sig: [u8; 64],
+    sig: [u8; 4627],
 }
 
-fn build_chain(ds: &Ed25519Keypair, n: i64) -> Vec<Rec> {
+fn build_chain(ds: &MlDsa87Keypair, n: i64) -> Vec<Rec> {
     let mut out = vec![];
     let mut prev = H0.to_string();
     for seq in 1..=n {
@@ -89,14 +89,14 @@ fn parse_record(frame: &str) -> RecordResponse {
         seq,
         prev_hash: f[1].to_string(),
         record_hash: f[2].to_string(),
-        record_signature: from_hex_64(f[3]),
+        record_signature: signature_from_hex(f[3]),
         log_record: log_record(seq, f[1]),
         genesis_ref: "sha256:anchor".into(),    }
 }
 
 #[tokio::test]
 async fn hark_pull_loop_over_a_real_websocket() {
-    let ds = Ed25519Keypair::from_seed(&[42u8; 32]);
+    let ds = MlDsa87Keypair::from_seed(&[42u8; 32]);
     let ds_vk = ds.public_bytes();
     let chain = build_chain(&ds, 3);
     let served: Vec<String> =
@@ -123,12 +123,12 @@ async fn hark_pull_loop_over_a_real_websocket() {
 
 #[tokio::test]
 async fn hark_rejects_a_forged_record_over_the_socket() {
-    let ds = Ed25519Keypair::from_seed(&[42u8; 32]);
+    let ds = MlDsa87Keypair::from_seed(&[42u8; 32]);
     let ds_vk = ds.public_bytes();
     // a well-formed chain, but the served signature is zeroed (a non-DS signer).
     let chain = build_chain(&ds, 1);
     let served: Vec<String> =
-        chain.iter().map(|r| format!("{}|{}|{}|{}", r.seq, r.prev, r.rh, to_hex(&[0u8; 64]))).collect();
+        chain.iter().map(|r| format!("{}|{}|{}|{}", r.seq, r.prev, r.rh, to_hex(&[0u8; 4627]))).collect();
     let addr = spawn_ds(served).await;
 
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/mls-ds/v1")).await.unwrap();
@@ -144,16 +144,16 @@ async fn hark_rejects_a_forged_record_over_the_socket() {
 /// THE CAPSTONE — hark's real PullDriver against the LIVE cbcl-bus hub (the actual
 /// cbcl-mls-ds-ws cowboy endpoint), cross-process over a real socket. Env-gated:
 /// runs only when `MLS_DS_URL` points at a booted hub (via tests/e2e/run-mls-ds.sh);
-/// otherwise it self-skips so `cargo test` stays hermetic. The hub's pinned DS seed
-/// is 0x2a*32, so hark derives the same public key and pins it.
+/// otherwise it self-skips so `cargo test` stays hermetic. Supply the matching DS public key in MLS_DS_PUBKEY_HEX.
 #[tokio::test]
 async fn hark_pull_loop_against_live_cbcl_bus_hub() {
     let Ok(url) = std::env::var("MLS_DS_URL") else {
         eprintln!("[socket] MLS_DS_URL unset — skipping the live cbcl-bus hub interop (run tests/e2e/run-mls-ds.sh)");
         return;
     };
-    let ds = Ed25519Keypair::from_seed(&[42u8; 32]); // the hub's pinned DS seed (cbcl-mls-ds-ws)
-    let ds_vk = ds.public_bytes();
+    let ds_vk = hark::mls_ds::wire::decode_public_key(
+        &std::env::var("MLS_DS_PUBKEY_HEX").expect("provide the test hub public key"),
+    ).expect("valid ML-DSA-87 public key");
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.expect("connect to the live cbcl-bus hub");
     let mut driver = PullDriver::new(ClientLog { cursor: 0, cursor_hash: H0.into() }, Some("sha256:anchor".into()));
     for expected in 1..=3 {

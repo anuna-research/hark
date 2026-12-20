@@ -23,23 +23,23 @@ pub struct Package {
     pub issued_at: i64,
     pub not_after: i64,
     pub offer_core: SExpr,
-    pub pred_vk: [u8; 32],
-    pub pred_sig: [u8; 64],
+    pub pred_vk: [u8; 2592],
+    pub pred_sig: [u8; 4627],
     pub offer: SExpr,
-    pub succ_vk: [u8; 32],
-    pub succ_sig: [u8; 64],
+    pub succ_vk: [u8; 2592],
+    pub succ_sig: [u8; 4627],
     pub proposal: SExpr,
-    pub ds_sig: [u8; 64],
+    pub ds_sig: [u8; 4627],
 }
 
-pub fn closure_package_hash(proposal: &SExpr, ds_sig: &[u8; 64]) -> String {
+pub fn closure_package_hash(proposal: &SExpr, ds_sig: &[u8; 4627]) -> String {
     let bridge = SExpr::List(vec![SExpr::Atom(cbcl_core::sexpr::Atom::Symbol("successor-bridge-v1".into())), proposal.clone(), SExpr::Atom(cbcl_core::sexpr::Atom::Str(b64url_encode(ds_sig)))]);
     let pkg = SExpr::List(vec![SExpr::Atom(cbcl_core::sexpr::Atom::Symbol("closure-package-v1".into())), bridge]);
     DomainTuple::ClosurePackageHash { closure_package: pkg }.content_hash()
 }
 
 /// The CON-010 authenticator.
-pub fn authenticate(expected_dialect: &str, pinned_ds_key_id: &str, ds_vk: &[u8; 32], p: &Package) -> Verdict {
+pub fn authenticate(expected_dialect: &str, pinned_ds_key_id: &str, ds_vk: &[u8; 2592], p: &Package) -> Verdict {
     if p.pred_room == p.succ_room {
         return Verdict::Refuse("same-room");
     }
@@ -70,7 +70,7 @@ pub fn authenticate(expected_dialect: &str, pinned_ds_key_id: &str, ds_vk: &[u8;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mls_ds::protocol::Ed25519Keypair;
+    use crate::mls_ds::protocol::MlDsa87Keypair;
     use cbcl_core::sexpr::Atom;
 
     fn sym(s: &str) -> SExpr { SExpr::Atom(Atom::Symbol(s.into())) }
@@ -78,7 +78,7 @@ mod tests {
     fn num(n: i64) -> SExpr { SExpr::Atom(Atom::Num(n)) }
     const DIALECT: &str = "sha256:922ba8bf9eb62a07b81989a9bfe6754a626b2edaf4d3f52e3fc4b41321261858";
 
-    fn build(pred_room: &str, succ_room: &str, ds: &Ed25519Keypair, pred: &Ed25519Keypair, succ: &Ed25519Keypair, nonce: &str) -> Package {
+    fn build(pred_room: &str, succ_room: &str, ds: &MlDsa87Keypair, pred: &MlDsa87Keypair, succ: &MlDsa87Keypair, nonce: &str) -> Package {
         let core = SExpr::List(vec![sym("successor-core-v1"), st(pred_room), st("h"), st("h"), num(7), st("h"), st(succ_room), st("h"), st("h"), st(DIALECT), st(&ds.key_id())]);
         let offer_core = SExpr::List(vec![sym("successor-offer-core-v1"), core, st(nonce), num(1000), num(1600)]);
         let pred_sig = DomainTuple::PredecessorOffer { successor_offer_core: offer_core.clone() }.sign(pred);
@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn authenticates_and_blocks_conflicts() {
-        let (ds, pred, succ) = (Ed25519Keypair::from_seed(&[1u8; 32]), Ed25519Keypair::from_seed(&[2u8; 32]), Ed25519Keypair::from_seed(&[3u8; 32]));
+        let (ds, pred, succ) = (MlDsa87Keypair::from_seed(&[1u8; 32]), MlDsa87Keypair::from_seed(&[2u8; 32]), MlDsa87Keypair::from_seed(&[3u8; 32]));
         let p1 = build("old", "new", &ds, &pred, &succ, "n1");
         assert!(matches!(authenticate(DIALECT, &ds.key_id(), &ds.public_bytes(), &p1), Verdict::Authenticated { .. }));
         let same = build("x", "x", &ds, &pred, &succ, "n");

@@ -20,10 +20,10 @@ pub struct Candidate {
     pub link_room: String,
     pub link_creator_key: String,
     pub room_claim_core: SExpr,
-    pub creator_sig: [u8; 64],
-    pub ds_sig: [u8; 64],
+    pub creator_sig: [u8; 4627],
+    pub ds_sig: [u8; 4627],
     pub genesis_blob_ref: SExpr,
-    pub genesis_sig: [u8; 64],
+    pub genesis_sig: [u8; 4627],
 }
 
 /// Injective domain-tagged anchor id over the core identity.
@@ -35,8 +35,8 @@ pub fn anchor_hash(core: &SExpr, blob_ref: &SExpr) -> String {
 pub fn validate_genesis(
     saved_anchor: Option<&str>,
     expected_room: &str,
-    creator_vk: &[u8; 32],
-    ds_vk: &[u8; 32],
+    creator_vk: &[u8; 2592],
+    ds_vk: &[u8; 2592],
     c: &Candidate,
 ) -> Verdict {
     if c.room != expected_room || c.link_room != expected_room {
@@ -87,14 +87,14 @@ pub fn validate_genesis(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mls_ds::protocol::Ed25519Keypair;
+    use crate::mls_ds::protocol::MlDsa87Keypair;
     use cbcl_core::sexpr::{Atom, SExpr};
 
     fn sym(s: &str) -> SExpr { SExpr::Atom(Atom::Symbol(s.into())) }
     fn st(s: &str) -> SExpr { SExpr::Atom(Atom::Str(s.into())) }
     fn num(n: i64) -> SExpr { SExpr::Atom(Atom::Num(n)) }
 
-    fn build(room: &str, grade: &'static str, creator: &Ed25519Keypair, ds: &Ed25519Keypair) -> Candidate {
+    fn build(room: &str, grade: &'static str, creator: &MlDsa87Keypair, ds: &MlDsa87Keypair) -> Candidate {
         let creator_key = creator.key_id();
         let core = SExpr::List(vec![sym("room-claim-v1"), st(room), st("L"), sym(&creator_key), num(1), st("m")]);
         let creator_sig = DomainTuple::Claim { room_claim_core: core.clone() }.sign(creator);
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn singleton_grade_and_transplant() {
-        let (creator, ds) = (Ed25519Keypair::from_seed(&[3u8; 32]), Ed25519Keypair::from_seed(&[5u8; 32]));
+        let (creator, ds) = (MlDsa87Keypair::from_seed(&[3u8; 32]), MlDsa87Keypair::from_seed(&[5u8; 32]));
         let (cvk, dvk) = (creator.public_bytes(), ds.public_bytes());
         let c = build("room-alpha", "tofu", &creator, &ds);
         assert!(matches!(validate_genesis(None, "room-alpha", &cvk, &dvk, &c), Verdict::FirstAccepted { .. }));

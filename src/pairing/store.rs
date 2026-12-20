@@ -7,7 +7,7 @@
 //! and without both the recovery story stays half-finished.
 //!
 //! **Where it lives.** `<chat.identity_dir>/paired-agents.json`, beside the
-//! per-handle Ed25519 seeds. Not the runtime directory: on Linux that is
+//! per-handle ML-DSA-87 seeds. Not the runtime directory: on Linux that is
 //! `$XDG_RUNTIME_DIR`, which is wiped on reboot, and its contents are
 //! deliberately ephemeral. The identity directory is already the durable,
 //! owner-only home of exactly this class of material, is already configurable

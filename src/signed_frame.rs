@@ -1,7 +1,7 @@
 //! Signed-member wire codec (SPEC-012 v0.5.2) — the Rust peer of the LFE
 //! `cbcl-signed-frame` (cbcl-bus `apps/cbcl_bus`) and the chat browser client.
 //!
-//! Wire frame: `len(4, big-endian) ‖ seq(8, big-endian) ‖ payload ‖ sig(64)`.
+//! Wire frame: `len(4, big-endian) ‖ seq(8, big-endian) ‖ payload ‖ sig(4627)`.
 //! The signature covers the domain-separated **envelope**, NOT the bare payload:
 //!
 //! ```text
@@ -18,8 +18,8 @@
 /// Protocol domain-separation tag bound into every signed envelope.
 pub const DS_TAG: &[u8] = b"cbcl-signed-member/v1";
 
-/// Ed25519 signature length in bytes.
-pub const SIG_LEN: usize = 64;
+/// ML-DSA-87 signature length in bytes.
+pub const SIG_LEN: usize = 4627;
 
 /// `len(4) ‖ seq(8)` header length.
 const HEADER_LEN: usize = 12;
@@ -30,7 +30,7 @@ fn lp(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-/// Build the domain-separated envelope that the Ed25519 signature covers.
+/// Build the domain-separated envelope that the ML-DSA-87 signature covers.
 pub fn envelope(
     hub_id: &[u8],
     audience: &[u8],
@@ -48,7 +48,7 @@ pub fn envelope(
     out
 }
 
-/// Encode a wire frame: `len(4) ‖ seq(8) ‖ payload ‖ sig(64)`.
+/// Encode a wire frame: `len(4) ‖ seq(8) ‖ payload ‖ sig(4627)`.
 pub fn encode_frame(seq: u64, payload: &[u8], sig: &[u8; SIG_LEN]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(HEADER_LEN + payload.len() + SIG_LEN);
     frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -59,7 +59,7 @@ pub fn encode_frame(seq: u64, payload: &[u8], sig: &[u8; SIG_LEN]) -> Vec<u8> {
 }
 
 /// Decode a wire frame into `(seq, payload, sig)`, or `None` if malformed
-/// (shorter than the 12-byte header, or body length ≠ declared payload + 64).
+/// (shorter than the 12-byte header, or body length ≠ declared payload + 4627).
 pub fn decode_frame(frame: &[u8]) -> Option<(u64, &[u8], &[u8])> {
     if frame.len() < HEADER_LEN {
         return None;

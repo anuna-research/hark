@@ -36,7 +36,7 @@ async fn router_integration_success_sends_auth_and_hello_then_enqueues_dispatch(
     assert_eq!(created.state, "connected");
 
     router.wait_for_hello(Duration::from_secs(1)).await;
-    // SPEC-012: no bearer auth — identity is per-frame Ed25519.
+    // SPEC-012: no bearer auth — identity is per-frame ML-DSA-87.
     assert_eq!(router.auth_header(), None);
     let hello = router.hello_frame().expect("hello should be captured");
     assert!(hello.contains("(hello @router"));

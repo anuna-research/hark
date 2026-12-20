@@ -68,7 +68,7 @@ fn emit(dir: &Path) {
     // admission that follows.
     let token = b"interop-token-0001";
     let wire = ChatIdentity::from_seed([AGENT_SEED; 32]);
-    let key: [u8; 32] = wire.verifying_key_bytes();
+    let key: [u8; 2592] = wire.verifying_key_bytes();
     let not_after = 4_102_444_800_000u64; // 2100-01-01, so the fixture never rots
     let grant = AdmissionGrant::mint(&wire, AGENT, &key, ROOM, token, not_after);
 
